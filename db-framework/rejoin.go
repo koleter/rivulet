@@ -1,0 +1,123 @@
+package framework
+
+import (
+	"context"
+	"fmt"
+
+	"dbplan/cluster"
+	"dbplan/cluster/replication"
+)
+
+type RejoinBackendOptions struct {
+	Client *Client
+	Start  func(context.Context, cluster.RejoinPlan) error // idempotent platform/application process startup
+}
+type RejoinBackend struct{ options RejoinBackendOptions }
+
+func NewRejoinBackend(o RejoinBackendOptions) (*RejoinBackend, error) {
+	if o.Client == nil {
+		return nil, fmt.Errorf("management client required")
+	}
+	return &RejoinBackend{options: o}, nil
+}
+func (b *RejoinBackend) replicas(ctx context.Context, p cluster.RejoinPlan) (RemoteReplica, RemoteReplica, error) {
+	c, err := b.options.Client.Refresh(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := c.Replica(p.Group, p.Source)
+	if err != nil {
+		return nil, nil, err
+	}
+	t, err := c.Replica(p.Group, p.Node)
+	return s, t, err
+}
+func (b *RejoinBackend) Quarantine(ctx context.Context, p cluster.RejoinPlan) error {
+	if b.options.Start != nil {
+		if err := b.options.Start(ctx, p); err != nil {
+			return err
+		}
+	}
+	_, t, err := b.replicas(ctx, p)
+	if err != nil {
+		return err
+	}
+	s, err := t.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if s.ID != p.Node || s.Group != p.Group || s.Epoch != p.Epoch || s.Role != replication.Recovering || s.Available || s.RejoinID != p.ID {
+		return fmt.Errorf("target is not quarantined for this operation")
+	}
+	return nil
+}
+func (b *RejoinBackend) Synchronize(ctx context.Context, p cluster.RejoinPlan) (cluster.RejoinEvidence, error) {
+	s, t, err := b.replicas(ctx, p)
+	if err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	source, err := s.Status(ctx)
+	if err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	if source.ID != p.Source || source.Group != p.Group || source.Epoch != p.Epoch || source.Role != replication.Primary || !source.Available || (p.RequireDurable && !source.Persistent) {
+		return cluster.RejoinEvidence{}, fmt.Errorf("source no longer satisfies recovery authority/durability")
+	}
+	a, err := t.RejoinAnchor(ctx)
+	if err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	if a.Node != p.Node || a.Group != p.Group || a.Epoch != p.Epoch || a.Operation != p.ID {
+		return cluster.RejoinEvidence{}, fmt.Errorf("unexpected target anchor")
+	}
+	image, err := s.RecoverySnapshot(ctx, a)
+	if err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	if err = t.InstallRejoin(ctx, a, p.Source, image); err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	a, err = t.RejoinAnchor(ctx)
+	if err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	status, err := t.Status(ctx)
+	if err != nil {
+		return cluster.RejoinEvidence{}, err
+	}
+	return cluster.RejoinEvidence{Committed: a.Committed, Digest: a.Digest, Persistent: status.Persistent}, nil
+}
+func (b *RejoinBackend) Activate(ctx context.Context, p cluster.RejoinPlan, e cluster.RejoinEvidence) error {
+	s, t, err := b.replicas(ctx, p)
+	if err != nil {
+		return err
+	}
+	source, err := s.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if source.ID != p.Source || source.Group != p.Group || source.Epoch != p.Epoch || source.Role != replication.Primary || !source.Available || (p.RequireDurable && !source.Persistent) {
+		return fmt.Errorf("source changed before activation")
+	}
+	if p.RequireDurable && !e.Persistent {
+		return fmt.Errorf("durable follower required")
+	}
+	before, err := t.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if before.ID != p.Node || before.Group != p.Group || before.Epoch != p.Epoch || before.RejoinID != p.ID || (p.RequireDurable && !before.Persistent) {
+		return fmt.Errorf("target identity or durability changed before activation")
+	}
+	if err = t.ActivateRejoin(ctx, p.ID, p.Epoch, e.Committed, e.Digest); err != nil {
+		return err
+	}
+	status, err := t.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.Available || status.Role != replication.Follower || status.Epoch != p.Epoch || status.RejoinID != p.ID || status.Committed < e.Committed {
+		return fmt.Errorf("follower activation was not confirmed")
+	}
+	return nil
+}

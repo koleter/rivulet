@@ -1,0 +1,204 @@
+package framework
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	"dbplan/cluster"
+	"dbplan/cluster/replication"
+	core "dbplan/framework/api"
+)
+
+// TopologyFromOptions creates initial runtime metadata, not a configuration file.
+func TopologyFromOptions(o Options) (cluster.Topology, error) {
+	t := cluster.Topology{Format: 1, Revision: 1, Nodes: map[string]cluster.NodeInfo{}, Groups: map[string]cluster.GroupInfo{}, Rejoins: map[string]cluster.RejoinOperation{}}
+	for _, n := range o.Nodes {
+		t.Nodes[n.ID] = cluster.NodeInfo{ID: n.ID, Endpoint: n.Endpoint}
+	}
+	for _, s := range o.Shards {
+		if s.AckCondition == nil {
+			return t, fmt.Errorf("ACK condition required")
+		}
+		t.Groups[s.ID] = cluster.GroupInfo{ID: s.ID, Primary: s.Primary, Epoch: s.Epoch, Followers: append([]string(nil), s.Followers...), RequireDurable: s.AckCondition.NeedsDisk()}
+	}
+	return t, cluster.ValidateTopology(t)
+}
+func snapshotTopology(ctx context.Context, p cluster.TopologyProvider) (cluster.Topology, error) {
+	t, err := p.Snapshot(ctx)
+	if err != nil {
+		return t, err
+	}
+	return t, cluster.ValidateTopology(t)
+}
+func metadataEndpoints(ctx context.Context, p cluster.TopologyProvider, group string) ([]Endpoint, cluster.GroupInfo, error) {
+	t, err := snapshotTopology(ctx, p)
+	if err != nil {
+		return nil, cluster.GroupInfo{}, err
+	}
+	g, ok := t.Groups[group]
+	if !ok {
+		return nil, cluster.GroupInfo{}, core.E(core.NotFound, "group missing from metadata")
+	}
+	if g.Switch != nil {
+		return nil, cluster.GroupInfo{}, core.E(core.Unavailable, "group ownership transition is incomplete")
+	}
+	var out []Endpoint
+	for _, id := range append([]string{g.Primary}, g.Followers...) {
+		out = append(out, Endpoint{ID: id, URL: t.Nodes[id].Endpoint})
+	}
+	return out, g, nil
+}
+func (c *Client) Refresh(ctx context.Context) (*Client, error) {
+	if c.options.Topology == nil {
+		return c, nil
+	}
+	t, err := snapshotTopology(ctx, c.options.Topology)
+	if err != nil {
+		return nil, err
+	}
+	o := c.options
+	o.Topology = nil
+	o.Nodes = nil
+	var ids []string
+	for id := range t.Nodes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		o.Nodes = append(o.Nodes, Endpoint{ID: id, URL: t.Nodes[id].Endpoint})
+	}
+	o.Shards = append([]ShardRoute(nil), o.Shards...)
+	for i := range o.Shards {
+		g, ok := t.Groups[o.Shards[i].ID]
+		if !ok {
+			return nil, core.E(core.NotFound, "shard metadata missing")
+		}
+		if g.Switch != nil {
+			return nil, core.E(core.Unavailable, "topology switch pending")
+		}
+		o.Shards[i].Nodes = append([]string{g.Primary}, g.Followers...)
+		o.Shards[i].Primary = g.Primary
+		o.Shards[i].Epoch = g.Epoch
+	}
+	return NewClient(o)
+}
+
+func (c *Client) metadataReplica(ctx context.Context, group, node string) (RemoteReplica, error) {
+	t, err := snapshotTopology(ctx, c.options.Topology)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := t.Groups[group]
+	if !ok {
+		return nil, core.E(core.NotFound, "metadata group missing")
+	}
+	for _, id := range append([]string{g.Primary}, g.Followers...) {
+		if id == node {
+			n := t.Nodes[id]
+			return c.options.Transport.Replica(Endpoint{ID: id, URL: n.Endpoint}, group), nil
+		}
+	}
+	return nil, core.E(core.NotFound, "metadata replica missing")
+}
+func (f *Framework) loadTopology(ctx context.Context) error {
+	f.rejoins = map[string]map[string]string{}
+	f.switches = map[string]map[string]cluster.SwitchTicket{}
+	f.pendingSwitch = map[string]bool{}
+	if f.options.Topology == nil {
+		return nil
+	}
+	t, err := snapshotTopology(ctx, f.options.Topology)
+	if err != nil {
+		return err
+	}
+	for i := range f.options.Nodes {
+		n := &f.options.Nodes[i]
+		meta, ok := t.Nodes[n.ID]
+		if !ok {
+			return fmt.Errorf("node missing from metadata")
+		}
+		if err = validateEndpoint(meta.Endpoint); err != nil {
+			return err
+		}
+		n.Endpoint = meta.Endpoint
+	}
+	for i := range f.options.Shards {
+		s := &f.options.Shards[i]
+		g, ok := t.Groups[s.ID]
+		if !ok {
+			return fmt.Errorf("shard metadata missing")
+		}
+		startup := f.options.Startup
+		if startup == nil {
+			startup = StrictStartup{}
+		}
+		if err = startup.Validate(g); err != nil {
+			return err
+		}
+		f.pendingSwitch[s.ID] = g.Switch != nil
+		f.switches[s.ID] = map[string]cluster.SwitchTicket{}
+		for _, id := range append([]string{g.Primary}, g.Followers...) {
+			if g.Recovering[id] == 0 && (g.Switch != nil || (g.LastSwitch != nil && id != g.LastSwitch.OldPrimary)) {
+				ticket, e := g.Ticket(id)
+				if e != nil {
+					return e
+				}
+				f.switches[s.ID][id] = ticket
+			}
+		}
+		if g.RequireDurable && !s.AckCondition.NeedsDisk() {
+			return fmt.Errorf("options weaken persisted durability requirement")
+		}
+		s.Primary = g.Primary
+		s.Followers = append([]string(nil), g.Followers...)
+		s.Epoch = g.Epoch
+		if err = s.AckPolicy.Validate(s.Followers); err != nil {
+			return err
+		}
+		f.rejoins[s.ID] = map[string]string{}
+		for id := range g.Recovering {
+			if f.options.LocalNodeID != "" && id != f.options.LocalNodeID {
+				continue
+			}
+			found := ""
+			for _, op := range t.Rejoins {
+				if op.Plan.Node == id && op.Plan.Group == g.ID && op.Plan.Epoch == g.Epoch && op.Plan.Source == g.Primary && (op.Stage == cluster.RejoinFenced || op.Stage == cluster.RejoinQuarantined || op.Stage == cluster.RejoinSynced || op.Stage == cluster.RejoinActivating) {
+					found = op.Plan.ID
+				}
+			}
+			if found == "" {
+				if !startup.ParkRecovering() {
+					return fmt.Errorf("recovering member has no fenced rejoin ticket")
+				}
+				found = fmt.Sprintf("park:%s:%s:%d", g.ID, id, g.Epoch)
+			}
+			f.rejoins[s.ID][id] = found
+		}
+	}
+	return nil
+}
+
+type metadataPeer struct {
+	provider    cluster.TopologyProvider
+	transport   Transport
+	node, group string
+}
+
+func (p metadataPeer) Sync(ctx context.Context, frame replication.Frame) ([]replication.Receipt, error) {
+	t, err := snapshotTopology(ctx, p.provider)
+	if err != nil {
+		return nil, err
+	}
+	n, ok := t.Nodes[p.node]
+	if !ok {
+		return nil, fmt.Errorf("peer missing from metadata")
+	}
+	return p.transport.Replica(Endpoint{ID: n.ID, URL: n.Endpoint}, p.group).Sync(ctx, frame)
+}
+func (f *Framework) replicationPeer(node, group string) replication.Peer {
+	if f.options.Topology != nil {
+		return metadataPeer{provider: f.options.Topology, transport: f.options.Transport, node: node, group: group}
+	}
+	return f.options.Transport.Replica(Endpoint{ID: node, URL: f.urls[node]}, group)
+}

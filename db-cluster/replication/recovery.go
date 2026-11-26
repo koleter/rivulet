@@ -1,0 +1,323 @@
+package replication
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+func persistent(o Options) bool {
+	if o.LogStore != nil {
+		return o.LogStore.Persistent()
+	}
+	return o.Store != nil && o.Store.Persistent()
+}
+func (n *Node) last() uint64 { return n.image.Base + uint64(len(n.image.Entries)) }
+func (i diskImage) metadata() LogMetadata {
+	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest}
+}
+func (i diskImage) logState() LogState {
+	return LogState{Metadata: i.metadata(), Checkpoint: Checkpoint{Index: i.Base, Epoch: i.BaseEpoch, Digest: i.BaseDigest, State: i.BaseState, Checksum: i.BaseChecksum}, Entries: i.Entries}
+}
+func imageFromLog(s LogState) diskImage {
+	m, c := s.Metadata, s.Checkpoint
+	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, Entries: s.Entries}
+}
+func imageDigest(i diskImage, index uint64) (string, bool) {
+	if index == i.Base {
+		return i.BaseDigest, true
+	}
+	if index < i.Base || index > i.Base+uint64(len(i.Entries)) {
+		return "", false
+	}
+	return i.Entries[index-i.Base-1].Digest, true
+}
+func entryDigest(e Entry) string { e.Digest = ""; return digest(e) }
+
+func (n *Node) replay(i diskImage) (StateMachine, error) {
+	if (i.Version != 2 && i.Version != 3) || (i.Version == 2 && i.Base != 0) {
+		return nil, fmt.Errorf("unsupported snapshot version")
+	}
+	if err := ValidateLogState(i.logState()); err != nil {
+		return nil, err
+	}
+	m := n.options.NewStateMachine()
+	if m == nil {
+		return nil, fmt.Errorf("state-machine factory returned nil")
+	}
+	if i.Base > 0 {
+		if err := m.Restore(bytes.Clone(i.BaseState)); err != nil {
+			return nil, err
+		}
+		canonical, err := m.Snapshot()
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(canonical, i.BaseState) {
+			return nil, E(Invalid, "restored checkpoint does not preserve canonical application state")
+		}
+	}
+	for p := i.Base; p < i.Commit; p++ {
+		if _, err := m.Apply(bytes.Clone(i.Entries[p-i.Base].Data)); err != nil {
+			return nil, fmt.Errorf("state replay: %w", err)
+		}
+	}
+	if i.State != nil {
+		expected, err := m.Snapshot()
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(expected, i.State) {
+			return nil, E(Invalid, "snapshot state does not match committed log")
+		}
+	}
+	return m, nil
+}
+func (n *Node) restore() error {
+	var loaded bool
+	if n.options.LogStore != nil {
+		s, err := n.options.LogStore.Load()
+		if err != nil {
+			return err
+		}
+		if s.Metadata.ID != "" {
+			n.image = imageFromLog(s)
+			loaded = true
+			n.persisted = n.last()
+			n.persistedMeta = s.Metadata
+		}
+	}
+	// The legacy mirror is only consulted when the new log has no identity.
+	// A corrupt or mismatched new log must never fall back to stale legacy data.
+	if !loaded && n.options.Store != nil {
+		b, err := n.options.Store.Load()
+		if err != nil {
+			return err
+		}
+		if b != nil {
+			if err = json.Unmarshal(b, &n.image); err != nil {
+				return err
+			}
+			loaded = true
+		}
+	}
+	if loaded {
+		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Role != Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == Recovering && n.image.Epoch > n.options.Epoch) {
+			return fmt.Errorf("stored identity/epoch/role mismatch")
+		}
+		m, err := n.replay(n.image)
+		if err != nil {
+			return err
+		}
+		n.machine = m
+	}
+	if n.options.SwitchRecovery != nil {
+		if err := n.restoreMaintenance(loaded); err != nil {
+			return err
+		}
+	}
+	if n.options.Role == Recovering {
+		activated := n.image.Role == Follower && n.image.Epoch == n.options.Epoch && n.image.RejoinID == n.options.RejoinID
+		if !activated {
+			n.image.Role = Recovering
+			n.image.Maintenance = MaintenanceState{}
+			n.image.Epoch = n.options.Epoch
+			n.image.RejoinID = n.options.RejoinID
+			n.image.RejoinCommit = 0
+			n.image.RejoinDigest = ""
+		}
+	}
+	if n.options.LogStore != nil {
+		n.image.Version = 3
+		if n.persistedMeta.ID == "" && loaded {
+			if err := n.options.LogStore.Install(n.image.logState()); err != nil {
+				return err
+			}
+			n.persisted = n.last()
+			n.persistedMeta = n.image.metadata()
+		}
+	}
+	return nil
+}
+
+func (n *Node) persist() (err error) {
+	defer func() {
+		if err != nil {
+			n.failed = err
+		}
+	}()
+	if log := n.options.LogStore; log != nil {
+		last := n.last()
+		if last < n.persisted {
+			if err = log.TruncateSuffix(last); err != nil {
+				return err
+			}
+		}
+		if last > n.persisted {
+			if n.persisted < n.image.Base {
+				return fmt.Errorf("log checkpoint not installed")
+			}
+			if err = log.Append(n.image.Entries[n.persisted-n.image.Base:]); err != nil {
+				return err
+			}
+		}
+		meta := n.image.metadata()
+		if meta != n.persistedMeta {
+			if err = log.SaveMetadata(meta); err != nil {
+				return err
+			}
+		}
+		if err = log.Sync(); err != nil {
+			return err
+		}
+		n.persisted = last
+		n.persistedMeta = meta
+		return nil
+	}
+	state, err := n.machine.Snapshot()
+	if err != nil {
+		return err
+	}
+	n.image.State = state
+	b, err := json.Marshal(n.image)
+	if err != nil {
+		return err
+	}
+	if err = n.options.Store.Save(b); err != nil {
+		return err
+	}
+	n.persisted = n.last()
+	n.persistedMeta = n.image.metadata()
+	return nil
+}
+func (n *Node) Snapshot() ([]byte, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := n.available(); err != nil {
+		return nil, err
+	}
+	i := n.image
+	state, err := n.machine.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	i.State = state
+	return json.Marshal(i)
+}
+
+func (n *Node) Install(ctx context.Context, b []byte) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := n.available(); err != nil {
+		return err
+	}
+	return n.install(ctx, b)
+}
+func (n *Node) install(ctx context.Context, b []byte) error { return n.installImage(ctx, b, false) }
+func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var next diskImage
+	if err := json.Unmarshal(b, &next); err != nil {
+		return err
+	}
+	if ((!rejoining && n.image.Role != Follower) || (rejoining && n.image.Role != Recovering)) || next.Group != n.image.Group || next.Epoch != n.image.Epoch || next.Commit < n.image.Commit {
+		return E(Conflict, "unsafe snapshot")
+	}
+	// A nonempty committed prefix behind a compacted base cannot be proven.
+	// Safe checkpointing confirms all configured replicas first. Restoring an
+	// older backup under the same identity therefore needs fenced recovery.
+	if n.image.Commit > 0 {
+		local, ok := imageDigest(n.image, n.image.Commit)
+		remote, found := imageDigest(next, n.image.Commit)
+		if !ok || !found || local != remote {
+			return E(Conflict, "snapshot cannot prove committed prefix; fenced recovery required")
+		}
+	}
+	m, err := n.replay(next)
+	if err != nil {
+		return err
+	}
+	next.ID = n.image.ID
+	next.Role = Follower
+	next.RejoinID = n.image.RejoinID
+	next.RejoinCommit = n.image.RejoinCommit
+	next.RejoinDigest = n.image.RejoinDigest
+	if rejoining {
+		next.Role = Recovering
+		next.RejoinID = n.image.RejoinID
+	}
+	if n.options.LogStore != nil {
+		next.Version = 3
+		if err = n.options.LogStore.Install(next.logState()); err != nil {
+			n.failed = err
+			return err
+		}
+	} else {
+		b, err = json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		if err = n.options.Store.Save(b); err != nil {
+			n.failed = err
+			return err
+		}
+	}
+	n.image = next
+	n.machine = m
+	n.persisted = n.last()
+	n.persistedMeta = next.metadata()
+	return nil
+}
+
+// Checkpoint confirms the applied prefix on ALL configured descendants, then
+// atomically saves application recovery state and removes only committed logs.
+// It ignores timeout degradation. An offline replica blocks collection.
+func (n *Node) Checkpoint(ctx context.Context) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := n.available(); err != nil {
+		return err
+	}
+	if n.options.LogStore == nil {
+		return E(Invalid, "checkpoint requires incremental LogStore")
+	}
+	if len(n.options.Downstream) > 0 && len(n.options.Members) == 0 {
+		return E(Invalid, "checkpoint requires all descendant member IDs")
+	}
+	if n.image.Commit == n.image.Base {
+		return nil
+	}
+	attempt, cancel := context.WithTimeout(ctx, n.options.Timeout)
+	defer cancel()
+	if !n.ship(attempt, All{}, Applied{}, n.image.Commit) {
+		return E(Unavailable, "checkpoint requires all configured replicas to apply committed prefix")
+	}
+	state, err := n.machine.Snapshot()
+	if err != nil {
+		return err
+	}
+	next := n.image
+	index := next.Commit
+	next.BaseDigest, _ = imageDigest(next, index)
+	next.BaseEpoch = next.Entries[index-next.Base-1].Epoch
+	next.Entries = cloneEntries(next.Entries[index-next.Base:])
+	next.Base = index
+	next.BaseState = bytes.Clone(state)
+	next.BaseChecksum = StateChecksum(state)
+	next.State = nil
+	next.Version = 3
+	if err = n.options.LogStore.Install(next.logState()); err != nil {
+		n.failed = err
+		return err
+	}
+	n.image = next
+	n.persisted = n.last()
+	n.persistedMeta = next.metadata()
+	return nil
+}

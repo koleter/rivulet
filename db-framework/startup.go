@@ -1,0 +1,57 @@
+package framework
+
+import (
+	"context"
+	"dbplan/cluster"
+	"fmt"
+)
+
+// StartupPolicy controls how durable topology transitions affect process startup.
+// Neither policy elects a primary or infers a new commit decision.
+type StartupPolicy interface {
+	Validate(cluster.GroupInfo) error
+	ParkRecovering() bool
+}
+type StrictStartup struct{}
+
+func (StrictStartup) Validate(g cluster.GroupInfo) error {
+	if g.Switch != nil {
+		return fmt.Errorf("shard switch pending; maintenance startup required")
+	}
+	return nil
+}
+func (StrictStartup) ParkRecovering() bool { return false }
+
+// MaintenanceStartup permits control-only recovery of a persisted switch and
+// parks fenced members until a separately fenced rejoin operation exists.
+type MaintenanceStartup struct{}
+
+func (MaintenanceStartup) Validate(cluster.GroupInfo) error { return nil }
+func (MaintenanceStartup) ParkRecovering() bool             { return true }
+
+type publishedReplica struct {
+	Replica
+	provider cluster.TopologyProvider
+}
+
+func (r *publishedReplica) ReleaseSwitch(ctx context.Context, ticket cluster.SwitchTicket) error {
+	if r.provider == nil {
+		return fmt.Errorf("authoritative topology required to release switch")
+	}
+	t, err := snapshotTopology(ctx, r.provider)
+	if err != nil {
+		return err
+	}
+	g, ok := t.Groups[ticket.Group]
+	if !ok || g.Switch != nil || g.LastSwitch == nil {
+		return fmt.Errorf("switch publication receipt missing")
+	}
+	want, err := g.Ticket(ticket.Node)
+	if err != nil || want != ticket {
+		return fmt.Errorf("stale switch release ticket")
+	}
+	if g.RequireDurable && !r.Replica.Status().Persistent {
+		return fmt.Errorf("switch release requires persistent replica evidence")
+	}
+	return r.Replica.ReleaseSwitch(ctx, ticket)
+}

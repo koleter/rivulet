@@ -1,0 +1,74 @@
+package framework
+
+import (
+	"context"
+	"dbplan/cluster"
+	"dbplan/cluster/replication"
+	core "dbplan/framework/api"
+	"dbplan/framework/model"
+	"dbplan/framework/policy/placement"
+	"dbplan/framework/policy/routing"
+	"dbplan/framework/transaction"
+	"dbplan/storage"
+	"net"
+	"time"
+)
+
+type NodeOptions struct {
+	ID, Address                 string
+	Endpoint                    string       // advertised RPC URL; remote nodes require it
+	Listener                    net.Listener // optional, ownership transfers on Start
+	Host, Zone                  string
+	Capacity, Load, PrimaryLoad float64
+	OpenEngine                  func(shard string) (storage.Engine, error)
+	OpenLog                     func(shard string) (replication.LogStore, error) // nil reuses OpenEngine for incremental logs
+}
+type ShardOptions struct {
+	ID, Primary              string
+	Followers                []string
+	FollowerCount            int
+	Epoch                    uint64
+	Topology                 replication.Topology
+	AckPolicy                replication.AckPolicy
+	AckCondition             replication.Condition
+	Timeout                  time.Duration
+	TimeoutPolicy            replication.TimeoutPolicy
+	ReadPolicy               routing.ReadPolicy
+	BatchEntries, BatchBytes int
+}
+type Options struct {
+	LocalNodeID         string // empty embeds all nodes; otherwise only this node opens storage/listens
+	Nodes               []NodeOptions
+	Shards              []ShardOptions
+	JournalShard        string
+	Model               model.Plugin // single model or model.Catalog sharing this runtime's native transaction journal
+	Router              model.Router
+	Transactions        txn.Options
+	ReplicationInterval time.Duration
+	Placement           placement.Policy
+	Failover            cluster.FailoverController
+	Transport           Transport
+	CoordinatorGate     txn.Gate
+	Topology            cluster.TopologyProvider
+	Startup             StartupPolicy // nil selects StrictStartup
+}
+
+// Replica is the public administration boundary. Database applications do not
+// import framework/internal packages to read status, recover or integrate fencing.
+type Replica interface {
+	core.Executor
+	replication.Peer
+	Read(context.Context, core.Command, uint64) (core.Result, error)
+	Status() replication.Status
+	Flush(context.Context) error
+	Snapshot() ([]byte, error)
+	Install(context.Context, []byte) error
+	Checkpoint(context.Context) error
+	ChangeRole(uint64, replication.Role, uint64) error
+	Close() error
+	RejoinAnchor(context.Context) (replication.RecoveryAnchor, error)
+	RecoverySnapshot(context.Context, replication.RecoveryAnchor) ([]byte, error)
+	InstallRejoin(context.Context, replication.RecoveryAnchor, string, []byte) error
+	ActivateRejoin(context.Context, string, uint64, uint64, string) error
+	ReleaseSwitch(context.Context, cluster.SwitchTicket) error
+}

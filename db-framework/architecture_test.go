@@ -1,0 +1,62 @@
+package framework_test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Enforce the library boundary without downloading irrelevant transitive test
+// module metadata. Each library may import itself and third parties, not local
+// sibling libraries or framework packages, even from its own tests/examples.
+func TestIndependentLibraryDependencies(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"storage", "cluster"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(root, "db-"+name)
+			own := "dbplan/" + name
+			module, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, word := range strings.Fields(string(module)) {
+				if strings.HasPrefix(word, "dbplan/") && word != own {
+					t.Fatalf("local module dependency: %s", word)
+				}
+			}
+			err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if entry.IsDir() || filepath.Ext(path) != ".go" {
+					return nil
+				}
+				file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+				if err != nil {
+					return err
+				}
+				for _, spec := range file.Imports {
+					imported, err := strconv.Unquote(spec.Path.Value)
+					if err != nil {
+						return err
+					}
+					if strings.HasPrefix(imported, "dbplan/") && imported != own && !strings.HasPrefix(imported, own+"/") {
+						t.Errorf("%s imports %s", path, imported)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
