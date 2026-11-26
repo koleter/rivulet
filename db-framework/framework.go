@@ -275,7 +275,7 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 					role = replication.Maintenance
 				}
 			}
-			n, e := replica.New(replica.Options{SwitchRecovery: ticket, RejoinID: rejoinID, LogStore: log, BatchEntries: s.BatchEntries, BatchBytes: s.BatchBytes, ID: id, Shard: s.ID, Epoch: s.Epoch, Role: role, Engine: engine, Members: members, Downstream: peers, AckPolicy: policy, AckCondition: condition, Timeout: s.Timeout, TimeoutPolicy: s.TimeoutPolicy, Promotion: promotion})
+			n, e := replica.New(replica.Options{SwitchRecovery: ticket, RejoinID: rejoinID, LogStore: log, BatchEntries: s.BatchEntries, BatchBytes: s.BatchBytes, CacheEntries: s.CacheEntries, CacheBytes: s.CacheBytes, Recovery: s.Recovery, CheckpointEntries: s.CheckpointEntries, MaxLogEntries: s.MaxLogEntries, ID: id, Shard: s.ID, Epoch: s.Epoch, Role: role, Engine: engine, Members: members, Downstream: peers, AckPolicy: policy, AckCondition: condition, Timeout: s.Timeout, TimeoutPolicy: s.TimeoutPolicy, Promotion: promotion})
 			if e != nil {
 				return e
 			}
@@ -315,9 +315,9 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 					case <-background.Done():
 						return
 					case <-ticker.C:
-						if n.Status().Role == replication.Primary {
+						if status := n.Status(); status.Available {
 							attempt, cancel := context.WithTimeout(background, 200*time.Millisecond)
-							_ = n.Flush(attempt)
+							_ = n.Maintain(attempt)
 							cancel()
 						}
 					}

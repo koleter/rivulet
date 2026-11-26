@@ -10,6 +10,7 @@
 - Bolt：复用 bbolt，原子 batch 和持久化。
 - Pebble：复用 Pebble LSM，原子 batch 和持久化。
 - Engine：Get、Scan、Write、Persistent、Close。
+- 可选 RangeScanner / RangeDeleter：三个内置引擎提供按字节序的有限分页，以及不返回值的原子范围删除；原 Engine 接口保持兼容。
 - mvcc：ReadCommitted、Snapshot、Serializable 策略；版本/结果持久化、点读与前缀冲突认证。
 
 ```go

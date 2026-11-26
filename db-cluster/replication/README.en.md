@@ -10,6 +10,7 @@ Import `dbplan/cluster/replication`; this package shares db-cluster's go.mod and
 
 - `StateMachine`: Apply, Query, Snapshot, and Restore operate on application bytes without tying replication to a database model.
 - `LogStore`: Load, Read, Append, SaveMetadata, TruncateSuffix, Sync, Install, Persistent, and Close.
+- `IndexedLogStore`: adds Head for indexed replay/reads without a whole-log Load; implemented by segmented logs and the default framework engine adapter.
 - `NewMemoryLog()`: nonpersistent storage. `OpenFileLog(FileLogOptions{Path: ...})`: persistent file logging.
 - `AckPolicy`: Count(0/1/N), All, and Priority. `Condition`: Received, Durable, and Applied.
 - `TimeoutPolicy`: Wait, ReturnUnknown, and Degrade; explicitly degraded results carry Degraded.
@@ -18,7 +19,7 @@ Import `dbplan/cluster/replication`; this package shares db-cluster's go.mod and
 All assembly uses Options/interfaces, with no application configuration files. Role, Status, and StateStore are shared with the root cluster package. Node directly implements cluster.Target.
 
 ```go
-log, err := replication.OpenFileLog(replication.FileLogOptions{Path: "/data/group-a.wal"})
+log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{Path: "/data/group-a-log", SegmentBytes: 16 << 20})
 if err != nil { return err }
 node, err := replication.New(replication.Options{
     ID: "p", Group: "a", Epoch: 1, Role: replication.Primary,
@@ -49,7 +50,7 @@ Apply must be deterministic and have no external side effects that cannot safely
 
 An empty replica behind the collected position bootstraps from a snapshot and then catches up incrementally. A nonempty replica is not automatically overwritten if its committed prefix cannot be proven consistent with the snapshot. Restoring an older backup requires the application to fence the former instance and explicitly arrange recovery. Do not hide divergence by deleting data.
 
-This collects replication logs. Applications separately manage version history, idempotency results, and database-object garbage collection. Checkpoint is explicit; no periodic collection is enabled by default.
+This collects replication logs. Applications separately manage version history, idempotency results, and database-object garbage collection. Checkpoint is explicit by default. Set CheckpointEntries and schedule Node.Maintain for threshold-based collection. MaxLogEntries rejects new primary appends until a safe checkpoint frees space; offline members still block GC. RecoveryBudget limits entries, payload bytes, and cooperative replay time. Node.Resources exposes cache and replay counters.
 
 ## Returning replicas
 
@@ -78,4 +79,6 @@ The [multiprocess KV example](../examples/kv/README.en.md) demonstrates interlea
 
 The LogStore path uses v3 checkpoint images and can read/import legacy v2 images once. The old Store path remains available. The framework defaults to an engine adapter that stores individual records. Older v1 data still requires explicit migration. Old binaries cannot read v3; mixed-version rolling upgrades are not guaranteed.
 
-The file-log format is version 1. The log suffix remains in memory, and checkpointing replaces the file as a whole. Segment rotation, recovery throttling, dynamic membership, and cross-process authority arbitration are not implemented. HTTP example requests/responses have size limits; large snapshots need future streaming support. Durability depends on the actual storage and its fsync/atomic-replacement contract. No Raft protocol is used.
+Legacy OpenFileLog uses version 1, retains its suffix in memory, and replaces the file at checkpoint. OpenSegmentedLog uses a private directory with segment files, disk offset indexes, and a version 1 atomic manifest; Node keeps a bounded entry cache. Small segment descriptors grow with retained segment count. Recovery bandwidth throttling, dynamic membership, and cross-process authority arbitration are not implemented. HTTP example requests/responses have size limits; large snapshots need future streaming support. Durability depends on the actual storage and its fsync/atomic-replacement contract. No Raft protocol is used.
+
+See [log resource control](../../db-framework/docs/10-log-resource-control.md) for parameters, v4 engine migration, and remaining full-snapshot memory costs. Run `go run ./examples/segmented` from db-cluster for an executable example.

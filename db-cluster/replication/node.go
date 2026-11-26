@@ -41,24 +41,29 @@ type Peer interface {
 	Sync(context.Context, Frame) ([]Receipt, error)
 }
 type Options struct {
-	ID, Group       string
-	Epoch           uint64
-	Role            Role
-	RejoinID        string
-	SwitchRecovery  *cluster.SwitchTicket
-	LogStore        LogStore // preferred incremental backend; Store is a legacy/migration source
-	BatchEntries    int
-	BatchBytes      int
-	Store           StateStore
-	NewStateMachine MachineFactory
-	MaxPayload      int
-	Members         []string // all follower IDs, including cascading descendants
-	Downstream      []Peer   // direct links only; leaf followers have none
-	AckPolicy       AckPolicy
-	AckCondition    Condition
-	Timeout         time.Duration
-	TimeoutPolicy   TimeoutPolicy
-	Promotion       *PrimaryOptions
+	ID, Group         string
+	Epoch             uint64
+	Role              Role
+	RejoinID          string
+	SwitchRecovery    *cluster.SwitchTicket
+	LogStore          LogStore // preferred incremental backend; Store is a legacy/migration source
+	BatchEntries      int
+	BatchBytes        int
+	CacheEntries      int // zero selects 128; negative disables the entry cache
+	CacheBytes        int // zero selects 4 MiB; negative disables the entry cache
+	Recovery          RecoveryBudget
+	CheckpointEntries uint64 // zero disables threshold-based Maintain checkpoints
+	MaxLogEntries     uint64 // zero is unlimited; primary appends stop until checkpoint frees space
+	Store             StateStore
+	NewStateMachine   MachineFactory
+	MaxPayload        int
+	Members           []string // all follower IDs, including cascading descendants
+	Downstream        []Peer   // direct links only; leaf followers have none
+	AckPolicy         AckPolicy
+	AckCondition      Condition
+	Timeout           time.Duration
+	TimeoutPolicy     TimeoutPolicy
+	Promotion         *PrimaryOptions
 }
 type PrimaryOptions struct {
 	Members       []string
@@ -86,14 +91,20 @@ type diskImage struct {
 	BaseChecksum string
 }
 type Node struct {
-	mu            sync.Mutex
-	options       Options
-	image         diskImage
-	machine       StateMachine
-	closed        bool
-	failed        error
-	persisted     uint64
-	persistedMeta LogMetadata
+	mu                         sync.Mutex
+	options                    Options
+	image                      diskImage
+	machine                    StateMachine
+	closed                     bool
+	failed                     error
+	persisted                  uint64
+	persistedMeta              LogMetadata
+	indexed                    bool
+	tail                       uint64
+	cache                      map[uint64]Entry
+	cacheOrder                 []uint64
+	cacheBytes                 int
+	replayEntries, replayBytes uint64
 }
 
 func New(o Options) (*Node, error) {
@@ -102,6 +113,9 @@ func New(o Options) (*Node, error) {
 	}
 	if o.Role != Primary && o.Role != Follower && o.Role != Recovering && o.Role != Maintenance {
 		return nil, fmt.Errorf("invalid role")
+	}
+	if o.Recovery.Timeout < 0 || (o.MaxLogEntries > 0 && o.CheckpointEntries > o.MaxLogEntries) {
+		return nil, fmt.Errorf("invalid recovery timeout or checkpoint threshold above log limit")
 	}
 	if o.AckPolicy == nil {
 		o.AckPolicy = Count(0)
@@ -168,6 +182,12 @@ func New(o Options) (*Node, error) {
 	if n.options.BatchBytes <= 0 {
 		n.options.BatchBytes = 4 << 20
 	}
+	if n.options.CacheEntries == 0 {
+		n.options.CacheEntries = 128
+	}
+	if n.options.CacheBytes == 0 {
+		n.options.CacheBytes = 4 << 20
+	}
 	if err := n.restore(); err != nil {
 		return nil, err
 	}
@@ -232,12 +252,16 @@ func (n *Node) execute(ctx context.Context, data []byte, epoch uint64) (Result, 
 			return Result{}, err
 		}
 	}
-	entry := Entry{LSN: n.last() + 1, Epoch: n.image.Epoch, Previous: n.image.BaseDigest, Data: bytes.Clone(data)}
-	if len(n.image.Entries) > 0 {
-		entry.Previous = n.image.Entries[len(n.image.Entries)-1].Digest
+	if n.last() == ^uint64(0)-1 || (n.options.MaxLogEntries > 0 && n.last()-n.image.Base >= n.options.MaxLogEntries) {
+		return Result{}, E(Unavailable, "retained log limit reached; checkpoint required")
 	}
+	previous, ok := n.digestAt(n.last())
+	if !ok {
+		return Result{}, E(InDoubt, "log tail unavailable")
+	}
+	entry := Entry{LSN: n.last() + 1, Epoch: n.image.Epoch, Previous: previous, Data: bytes.Clone(data)}
 	entry.Digest = entryDigest(entry)
-	n.image.Entries = append(n.image.Entries, entry)
+	n.appendEntries([]Entry{entry})
 	if err := n.persist(); err != nil {
 		return Result{}, E(InDoubt, "log persistence: %v", err)
 	}
@@ -295,7 +319,11 @@ func (n *Node) commit(ctx context.Context) (Result, error) {
 	policy = effective
 	var result Result
 	for n.image.Commit < target {
-		data, err := n.machine.Apply(bytes.Clone(n.image.Entries[n.image.Commit-n.image.Base].Data))
+		entry, err := n.entry(n.image.Commit + 1)
+		if err != nil {
+			return Result{}, E(InDoubt, "log read: %v", err)
+		}
+		data, err := n.machine.Apply(bytes.Clone(entry.Data))
 		if err != nil {
 			n.failed = err
 			return Result{}, E(InDoubt, "state machine apply failed: %v", err)
@@ -441,7 +469,13 @@ func (n *Node) changeRole(epoch uint64, role Role, required uint64) error {
 			n.options.TimeoutPolicy = o.TimeoutPolicy
 		}
 	}
-	n.image.Entries = n.image.Entries[:n.image.Commit-n.image.Base]
+	if n.indexed {
+		n.tail = n.image.Commit
+		n.image.Entries = nil
+		n.clearCache()
+	} else {
+		n.image.Entries = n.image.Entries[:n.image.Commit-n.image.Base]
+	}
 	n.image.Epoch = epoch
 	if n.image.Maintenance.ID != "" {
 		n.image.Maintenance.ControlRole = role

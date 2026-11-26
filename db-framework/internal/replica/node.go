@@ -25,6 +25,10 @@ type Options struct {
 	Engine                   storage.Engine
 	LogStore                 r.LogStore
 	BatchEntries, BatchBytes int
+	CacheEntries, CacheBytes int
+	Recovery                 r.RecoveryBudget
+	CheckpointEntries        uint64
+	MaxLogEntries            uint64
 	Members                  []string
 	Downstream               []r.Peer
 	AckPolicy                r.AckPolicy
@@ -77,7 +81,7 @@ func New(o Options) (*Node, error) {
 			return nil, err
 		}
 	}
-	n, err := r.New(r.Options{ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: func() r.StateMachine { return &machine{execution.NewMachine()} }, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
+	n, err := r.New(r.Options{ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, CacheEntries: o.CacheEntries, CacheBytes: o.CacheBytes, Recovery: o.Recovery, CheckpointEntries: o.CheckpointEntries, MaxLogEntries: o.MaxLogEntries, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: func() r.StateMachine { return &machine{execution.NewMachine()} }, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
 	if err != nil {
 		_ = log.Close()
 		return nil, translate(err)

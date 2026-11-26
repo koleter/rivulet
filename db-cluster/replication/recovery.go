@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 func persistent(o Options) bool {
@@ -13,7 +14,12 @@ func persistent(o Options) bool {
 	}
 	return o.Store != nil && o.Store.Persistent()
 }
-func (n *Node) last() uint64 { return n.image.Base + uint64(len(n.image.Entries)) }
+func (n *Node) last() uint64 {
+	if n.indexed {
+		return n.tail
+	}
+	return n.image.Base + uint64(len(n.image.Entries))
+}
 func (i diskImage) metadata() LogMetadata {
 	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest}
 }
@@ -36,6 +42,20 @@ func imageDigest(i diskImage, index uint64) (string, bool) {
 func entryDigest(e Entry) string { e.Digest = ""; return digest(e) }
 
 func (n *Node) replay(i diskImage) (StateMachine, error) {
+	start := time.Now()
+	if err := n.checkRecovery(start, uint64(len(i.Entries)), 0); err != nil {
+		return nil, err
+	}
+	var size uint64
+	for _, e := range i.Entries {
+		if len(e.Data) > n.options.MaxPayload {
+			return nil, fmt.Errorf("recovery entry exceeds MaxPayload")
+		}
+		size += uint64(len(e.Data))
+		if err := n.checkRecovery(start, uint64(len(i.Entries)), size); err != nil {
+			return nil, err
+		}
+	}
 	if (i.Version != 2 && i.Version != 3) || (i.Version == 2 && i.Base != 0) {
 		return nil, fmt.Errorf("unsupported snapshot version")
 	}
@@ -59,6 +79,9 @@ func (n *Node) replay(i diskImage) (StateMachine, error) {
 		}
 	}
 	for p := i.Base; p < i.Commit; p++ {
+		if err := n.checkRecovery(start, uint64(len(i.Entries)), size); err != nil {
+			return nil, err
+		}
 		if _, err := m.Apply(bytes.Clone(i.Entries[p-i.Base].Data)); err != nil {
 			return nil, fmt.Errorf("state replay: %w", err)
 		}
@@ -72,14 +95,33 @@ func (n *Node) replay(i diskImage) (StateMachine, error) {
 			return nil, E(Invalid, "snapshot state does not match committed log")
 		}
 	}
+	n.replayEntries, n.replayBytes = uint64(len(i.Entries)), size
+	if err := n.checkRecovery(start, n.replayEntries, n.replayBytes); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 func (n *Node) restore() error {
 	var loaded bool
+	var streamed bool
+	var head LogHead
 	if n.options.LogStore != nil {
-		s, err := n.options.LogStore.Load()
+		var s LogState
+		var err error
+		if log, ok := n.options.LogStore.(IndexedLogStore); ok {
+			n.indexed = true
+			head, err = log.Head()
+			s = LogState{Metadata: head.Metadata, Checkpoint: head.Checkpoint}
+			n.tail = head.LastIndex
+			streamed = head.Metadata.ID != ""
+		} else {
+			s, err = n.options.LogStore.Load()
+		}
 		if err != nil {
 			return err
+		}
+		if s.Metadata.ID == "" && (s.Metadata != (LogMetadata{}) || s.Checkpoint.Index != 0 || s.Checkpoint.Epoch != 0 || s.Checkpoint.Digest != "" || s.Checkpoint.Checksum != "" || len(s.Checkpoint.State) != 0 || len(s.Entries) != 0 || head.LastIndex != 0 || head.LastEpoch != 0 || head.LastDigest != "") {
+			return fmt.Errorf("%w: nonempty log without identity", ErrCorruptLog)
 		}
 		if s.Metadata.ID != "" {
 			n.image = imageFromLog(s)
@@ -100,13 +142,22 @@ func (n *Node) restore() error {
 				return err
 			}
 			loaded = true
+			if n.indexed {
+				n.tail = n.image.Base + uint64(len(n.image.Entries))
+			}
 		}
 	}
 	if loaded {
 		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Role != Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == Recovering && n.image.Epoch > n.options.Epoch) {
 			return fmt.Errorf("stored identity/epoch/role mismatch")
 		}
-		m, err := n.replay(n.image)
+		var m StateMachine
+		var err error
+		if streamed {
+			m, err = n.replayIndexed(head)
+		} else {
+			m, err = n.replay(n.image)
+		}
 		if err != nil {
 			return err
 		}
@@ -137,6 +188,10 @@ func (n *Node) restore() error {
 			n.persisted = n.last()
 			n.persistedMeta = n.image.metadata()
 		}
+		if n.indexed {
+			n.image.Entries = nil
+			n.image.State = nil
+		}
 	}
 	return nil
 }
@@ -158,7 +213,11 @@ func (n *Node) persist() (err error) {
 			if n.persisted < n.image.Base {
 				return fmt.Errorf("log checkpoint not installed")
 			}
-			if err = log.Append(n.image.Entries[n.persisted-n.image.Base:]); err != nil {
+			entries := n.image.Entries
+			if !n.indexed {
+				entries = entries[n.persisted-n.image.Base:]
+			}
+			if err = log.Append(entries); err != nil {
 				return err
 			}
 		}
@@ -173,6 +232,9 @@ func (n *Node) persist() (err error) {
 		}
 		n.persisted = last
 		n.persistedMeta = meta
+		if n.indexed {
+			n.image.Entries = nil
+		}
 		return nil
 	}
 	state, err := n.machine.Snapshot()
@@ -197,7 +259,10 @@ func (n *Node) Snapshot() ([]byte, error) {
 	if err := n.available(); err != nil {
 		return nil, err
 	}
-	i := n.image
+	i, err := n.materialize()
+	if err != nil {
+		return nil, err
+	}
 	state, err := n.machine.Snapshot()
 	if err != nil {
 		return nil, err
@@ -230,7 +295,7 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 	// Safe checkpointing confirms all configured replicas first. Restoring an
 	// older backup under the same identity therefore needs fenced recovery.
 	if n.image.Commit > 0 {
-		local, ok := imageDigest(n.image, n.image.Commit)
+		local, ok := n.digestAt(n.image.Commit)
 		remote, found := imageDigest(next, n.image.Commit)
 		if !ok || !found || local != remote {
 			return E(Conflict, "snapshot cannot prove committed prefix; fenced recovery required")
@@ -266,6 +331,11 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 		}
 	}
 	n.image = next
+	if n.indexed {
+		n.tail = next.Base + uint64(len(next.Entries))
+		n.image.Entries = nil
+		n.clearCache()
+	}
 	n.machine = m
 	n.persisted = n.last()
 	n.persistedMeta = next.metadata()
@@ -304,9 +374,16 @@ func (n *Node) Checkpoint(ctx context.Context) error {
 	}
 	next := n.image
 	index := next.Commit
-	next.BaseDigest, _ = imageDigest(next, index)
-	next.BaseEpoch = next.Entries[index-next.Base-1].Epoch
-	next.Entries = cloneEntries(next.Entries[index-next.Base:])
+	entry, err := n.entry(index)
+	if err != nil {
+		return err
+	}
+	next.BaseDigest = entry.Digest
+	next.BaseEpoch = entry.Epoch
+	next.Entries, err = n.readEntries(index+1, n.last()+1)
+	if err != nil {
+		return err
+	}
 	next.Base = index
 	next.BaseState = bytes.Clone(state)
 	next.BaseChecksum = StateChecksum(state)
@@ -317,6 +394,10 @@ func (n *Node) Checkpoint(ctx context.Context) error {
 		return err
 	}
 	n.image = next
+	if n.indexed {
+		n.image.Entries = nil
+		n.clearCache()
+	}
 	n.persisted = n.last()
 	n.persistedMeta = next.metadata()
 	return nil

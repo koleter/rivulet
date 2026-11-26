@@ -60,4 +60,4 @@ workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多�
 
 旧 dbplan/replication 导入迁至 dbplan/cluster/replication，HTTP 导入增加相同前缀。原 db-replication 目录及 go.mod 已删除。新增 LogStore 路径使用 v3 检查点，旧 v2 可导入，旧 Store 路径保留；v1 仍需显式迁移。旧二进制不能读取 v3，当前不保证混合版本滚动升级。
 
-当前提供增量日志、保守检查点回收及故障恢复。日志后缀仍保留在内存，尚无分段 WAL、流式大快照、恢复限速、自动多活控制面或生产 SLA。
+当前提供增量日志、保守检查点回收及故障恢复。新增 OpenSegmentedLog、IndexedLogStore、节点有限缓存、恢复预算、日志保留上限和 Maintain 阈值回收；旧 OpenFileLog/内存日志仍保留全量后缀参考路径。尚无流式大快照、恢复带宽限速、自动多活控制面或生产 SLA。详见[资源控制](../db-framework/docs/10-log-resource-control.md)。

@@ -66,27 +66,10 @@ func StateChecksum(b []byte) string {
 
 // ValidateLogState is also available to third-party storage adapters.
 func ValidateLogState(s LogState) error {
-	m, c := s.Metadata, s.Checkpoint
-	if err := validateMaintenance(m); err != nil {
+	if err := ValidateLogHead(headOf(s)); err != nil {
 		return err
 	}
-	if m.ID == "" || m.Group == "" || m.Epoch == 0 || (m.Role != Primary && m.Role != Follower && m.Role != Recovering && m.Role != Maintenance) || m.Commit < c.Index || m.Commit > c.Index+uint64(len(s.Entries)) {
-		return fmt.Errorf("%w: metadata or commit boundary", ErrCorruptLog)
-	}
-	if c.Index == 0 {
-		if c.Epoch != 0 || c.Digest != "" || len(c.State) != 0 || c.Checksum != "" {
-			return fmt.Errorf("%w: nonempty origin checkpoint", ErrCorruptLog)
-		}
-	} else if c.Epoch == 0 || c.Epoch > m.Epoch || c.Digest == "" || c.Checksum != StateChecksum(c.State) {
-		return fmt.Errorf("%w: checkpoint checksum or epoch", ErrCorruptLog)
-	}
-	if m.RejoinCommit > m.Commit || (m.RejoinID == "" && (m.RejoinCommit != 0 || m.RejoinDigest != "")) || (m.RejoinCommit > 0 && m.RejoinDigest == "") || (m.RejoinCommit == 0 && m.RejoinDigest != "") {
-		return fmt.Errorf("%w: invalid activation proof", ErrCorruptLog)
-	}
-	if m.Role == Recovering && m.RejoinID == "" {
-		return fmt.Errorf("%w: missing rejoin identity", ErrCorruptLog)
-	}
-	return validateEntries(s.Entries, c.Index, c.Digest, m.Epoch)
+	return validateEntries(s.Entries, s.Checkpoint.Index, s.Checkpoint.Digest, s.Metadata.Epoch)
 }
 
 func validateEntries(entries []Entry, index uint64, previous string, epoch uint64) error {
@@ -131,19 +114,8 @@ func (o logOperation) validate(s LogState) error {
 	}
 	last := s.Checkpoint.Index + uint64(len(s.Entries))
 	if o.Metadata != nil {
-		m := *o.Metadata
-		if err := validateMaintenance(m); err != nil {
+		if err := ValidateLogMetadata(headOf(s), *o.Metadata); err != nil {
 			return err
-		}
-		if m.Role == Recovering && m.RejoinID == "" {
-			return fmt.Errorf("recovering metadata requires operation ID")
-		}
-		if m.ID == "" || m.Group == "" || m.Epoch == 0 || (m.Role != Primary && m.Role != Follower && m.Role != Recovering && m.Role != Maintenance) || m.Commit < s.Checkpoint.Index || m.Commit > last {
-			return fmt.Errorf("invalid log metadata")
-		}
-		old := s.Metadata
-		if old.ID != "" && (old.ID != m.ID || old.Group != m.Group || m.Epoch < old.Epoch || m.Commit < old.Commit || (m.Role != old.Role && m.Epoch == old.Epoch && !recoveryRoleChange(old, m))) {
-			return fmt.Errorf("nonmonotonic log metadata")
 		}
 	}
 	if o.Truncate != nil && (*o.Truncate < s.Metadata.Commit || *o.Truncate < s.Checkpoint.Index || *o.Truncate > last) {
@@ -153,7 +125,7 @@ func (o logOperation) validate(s LogState) error {
 	if len(s.Entries) != 0 {
 		previous = s.Entries[len(s.Entries)-1].Digest
 	}
-	return validateEntries(o.Entries, last, previous, s.Metadata.Epoch)
+	return ValidateLogAppend(LogHead{Metadata: s.Metadata, LastIndex: last, LastDigest: previous}, o.Entries)
 }
 func (o logOperation) apply(s *LogState) {
 	if o.Reset != nil {

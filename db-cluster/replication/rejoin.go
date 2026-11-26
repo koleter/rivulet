@@ -23,7 +23,7 @@ func (n *Node) RejoinAnchor(ctx context.Context) (RecoveryAnchor, error) {
 	if n.image.Role != Recovering && !(n.image.Role == Follower && n.image.RejoinID != "") {
 		return RecoveryAnchor{}, E(Invalid, "node is not part of a rejoin")
 	}
-	d, ok := imageDigest(n.image, n.persistedMeta.Commit)
+	d, ok := n.digestAt(n.persistedMeta.Commit)
 	if !ok {
 		return RecoveryAnchor{}, E(Conflict, "committed anchor unavailable")
 	}
@@ -44,11 +44,14 @@ func (n *Node) RecoverySnapshot(ctx context.Context, a RecoveryAnchor) ([]byte, 
 	if n.image.Role != Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Node == n.image.ID || a.Operation == "" || a.Committed > n.persistedMeta.Commit {
 		return nil, E(Conflict, "unsafe recovery source or boundary")
 	}
-	d, ok := imageDigest(n.image, a.Committed)
+	d, ok := n.digestAt(a.Committed)
 	if !ok || d != a.Digest {
 		return nil, E(Conflict, "cannot prove target committed prefix; refusing overwrite")
 	}
-	copy := n.image
+	copy, err := n.materialize()
+	if err != nil {
+		return nil, err
+	}
 	state, err := n.machine.Snapshot()
 	if err != nil {
 		return nil, err
@@ -68,7 +71,7 @@ func (n *Node) InstallRejoin(ctx context.Context, a RecoveryAnchor, source strin
 	if n.image.Role != Recovering || a.Node != n.image.ID || a.Group != n.image.Group || a.Operation != n.image.RejoinID || a.Epoch != n.image.Epoch || a.Committed != n.persistedMeta.Commit {
 		return E(Conflict, "rejoin anchor changed")
 	}
-	if d, ok := imageDigest(n.image, a.Committed); !ok || d != a.Digest {
+	if d, ok := n.digestAt(a.Committed); !ok || d != a.Digest {
 		return E(Conflict, "local committed anchor changed")
 	}
 	var image diskImage
@@ -98,7 +101,7 @@ func (n *Node) ActivateRejoin(ctx context.Context, operation string, epoch, requ
 		}
 		return E(Conflict, "activation proof does not match completed operation")
 	}
-	if d, ok := imageDigest(n.image, required); !ok || d != digest {
+	if d, ok := n.digestAt(required); !ok || d != digest {
 		return E(Conflict, "rejoin activation lacks committed prefix proof")
 	}
 	n.image.Role = Follower

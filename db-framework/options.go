@@ -35,6 +35,10 @@ type ShardOptions struct {
 	TimeoutPolicy            replication.TimeoutPolicy
 	ReadPolicy               routing.ReadPolicy
 	BatchEntries, BatchBytes int
+	CacheEntries, CacheBytes int
+	Recovery                 replication.RecoveryBudget
+	CheckpointEntries        uint64
+	MaxLogEntries            uint64
 }
 type Options struct {
 	LocalNodeID         string // empty embeds all nodes; otherwise only this node opens storage/listens

@@ -8,6 +8,7 @@
 
 - `StateMachine`：Apply、Query、Snapshot、Restore，处理业务字节，不绑定数据库模型。
 - `LogStore`：Load、Read、Append、SaveMetadata、TruncateSuffix、Sync、Install、Persistent、Close。
+- `IndexedLogStore`：增加 Head，支持节点按位置读取/重放，避免全量 Load；新分段日志与框架默认引擎适配器均实现。
 - `NewMemoryLog()`：非持久化；`OpenFileLog(FileLogOptions{Path: ...})`：持久化文件日志。
 - `AckPolicy`：Count(0/1/N)、All、Priority；`Condition`：Received、Durable、Applied。
 - `TimeoutPolicy`：Wait、ReturnUnknown、Degrade，显式降级结果带 Degraded。
@@ -16,7 +17,7 @@
 全部通过 Options/接口组装，不读取业务配置文件。Role、Status、StateStore 与根包 cluster 共用；Node 直接满足 cluster.Target。
 
 ```go
-log, err := replication.OpenFileLog(replication.FileLogOptions{Path: "/data/group-a.wal"})
+log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{Path: "/data/group-a-log", SegmentBytes: 16 << 20})
 if err != nil { return err }
 node, err := replication.New(replication.Options{
     ID: "p", Group: "a", Epoch: 1, Role: replication.Primary,
@@ -24,6 +25,8 @@ node, err := replication.New(replication.Options{
     Members: []string{"f"}, Downstream: []replication.Peer{follower},
     AckPolicy: replication.Count(1), AckCondition: replication.Durable{},
     BatchEntries: 128, BatchBytes: 4 << 20,
+    CacheEntries: 128, CacheBytes: 4 << 20,
+    CheckpointEntries: 10_000, MaxLogEntries: 100_000,
 })
 if err != nil { _ = log.Close(); return err }
 defer node.Close()
@@ -47,7 +50,7 @@ Apply 必须确定且无不可重复外部副作用，普通业务拒绝编码�
 
 落后于回收位置的空副本通过快照引导，再追赶增量日志。非空副本若不能证明其已提交前缀与快照一致，会拒绝自动覆盖；较旧备份需要业务先隔离旧实例，再显式安排恢复。不要通过删除数据来掩盖分歧。
 
-此处回收的是复制日志；应用版本历史、幂等结果和数据库对象的 GC 由业务另外设计。当前显式调用 Checkpoint，不默认定时回收。
+此处回收的是复制日志；应用版本历史、幂等结果和数据库对象的 GC 由业务另外设计。默认不自动回收。配置 CheckpointEntries 并调度 Node.Maintain 后可按阈值检查点；MaxLogEntries 可阻止主节点保留日志继续增长，离线成员仍阻止回收。RecoveryBudget 对恢复条数、负载字节及协作式耗时设限，Node.Resources 提供节点缓存与重放计数。
 
 ## 故障副本重新加入
 
@@ -78,4 +81,6 @@ go test -race ./...
 
 LogStore 路径使用 v3 检查点镜像，能读取并一次性导入旧 v2 镜像；旧 Store 路径保留。框架默认使用按记录存储的引擎适配器。旧 v1 仍需显式迁移；旧二进制不能读取 v3，当前不提供混合版本滚动升级保证。
 
-文件日志格式为版本 1。当前日志后缀保留在内存中，文件在检查点时整体替换；尚无分段轮转、恢复限速、动态成员或跨进程控制权仲裁。HTTP 示例请求/响应有大小限制，大快照需要后续的流式传输方案。所有数据持久性均依赖实际存储和 fsync/原子替换约定；不使用 Raft。
+旧 OpenFileLog 格式为版本 1，仍保留完整内存后缀并在检查点时整体替换。新增 OpenSegmentedLog 在独占目录使用分段数据、磁盘位置索引和版本 1 原子清单，Node 只保留有限缓存；小型段描述符随未回收段数增长。尚无恢复带宽限速、动态成员或跨进程控制权仲裁。HTTP 示例请求/响应有大小限制，大快照需要后续的流式传输方案。所有数据持久性均依赖实际存储和 fsync/原子替换约定；不使用 Raft。
+
+完整参数、v4 引擎迁移及资源限制见[日志资源控制](../../db-framework/docs/10-log-resource-control.md)。分段示例可执行 `go run ./examples/segmented`（从 db-cluster 目录）。

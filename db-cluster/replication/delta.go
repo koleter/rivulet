@@ -8,7 +8,7 @@ import (
 )
 
 func (n *Node) receipt() Receipt {
-	digest, _ := imageDigest(n.image, n.last())
+	digest, _ := n.digestAt(n.last())
 	r := Receipt{ID: n.image.ID, Group: n.image.Group, Epoch: n.image.Epoch, Base: n.image.Base, LastDigest: digest, Received: n.last(), Committed: n.persistedMeta.Commit, Applied: n.image.Commit}
 	if persistent(n.options) {
 		r.Durable = n.persisted
@@ -18,7 +18,28 @@ func (n *Node) receipt() Receipt {
 
 // shipPeer probes the actual receiver on every attempt. A lost response or a
 // restarted receiver cannot make a cached cursor silently skip missing records.
-func shipPeer(ctx context.Context, peer Peer, image diskImage, batchEntries, batchBytes int) ([]Receipt, error) {
+type logSource struct {
+	image diskImage
+	last  uint64
+	read  func(uint64, uint64) ([]Entry, error)
+}
+
+func (s logSource) digestAt(index uint64) (string, bool) {
+	if index == s.image.Base {
+		return s.image.BaseDigest, true
+	}
+	if index < s.image.Base || index > s.last {
+		return "", false
+	}
+	es, err := s.read(index, index+1)
+	if err != nil || len(es) != 1 || es[0].LSN != index || es[0].Digest != entryDigest(es[0]) {
+		return "", false
+	}
+	return es[0].Digest, true
+}
+
+func shipPeer(ctx context.Context, peer Peer, source logSource, batchEntries, batchBytes int) ([]Receipt, error) {
+	image := source.image
 	probe, err := peer.Sync(ctx, Frame{Group: image.Group, Epoch: image.Epoch, Probe: true})
 	if err != nil {
 		return nil, err
@@ -30,7 +51,7 @@ func shipPeer(ctx context.Context, peer Peer, image diskImage, batchEntries, bat
 	if r.Group != image.Group || r.Epoch != image.Epoch {
 		return nil, E(Conflict, "probe identity/epoch mismatch")
 	}
-	last := image.Base + uint64(len(image.Entries))
+	last := source.last
 	if r.Received < image.Base {
 		if r.Committed != 0 {
 			return nil, E(Conflict, "restored replica is behind checkpoint; fenced recovery required")
@@ -57,25 +78,39 @@ func shipPeer(ctx context.Context, peer Peer, image diskImage, batchEntries, bat
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		previous, ok := imageDigest(image, r.Received)
+		previous, ok := source.digestAt(r.Received)
 		if !ok || r.Received > last || previous != r.LastDigest {
 			return nil, E(Conflict, "divergent replica log requires fenced recovery")
 		}
-		start := r.Received - image.Base
-		end := start
+		end := r.Received
+		var entries []Entry
 		size := 0
-		for end < uint64(len(image.Entries)) && end-start < uint64(batchEntries) {
-			size += len(image.Entries[end].Data)
-			if end > start && size > batchBytes {
+		for end < last && len(entries) < batchEntries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			es, err := source.read(end+1, end+2)
+			if err != nil {
+				return nil, err
+			}
+			if len(es) != 1 {
+				return nil, ErrCorruptLog
+			}
+			if len(entries) > 0 && size+len(es[0].Data) > batchBytes {
 				break
 			}
+			size += len(es[0].Data)
+			entries = append(entries, es[0])
 			end++
 		}
-		commit := image.Commit
-		if boundary := image.Base + end; commit > boundary {
-			commit = boundary
+		if err := validateEntries(entries, r.Received, previous, image.Epoch); err != nil {
+			return nil, err
 		}
-		acks, e := peer.Sync(ctx, Frame{Group: image.Group, Epoch: image.Epoch, PreviousIndex: r.Received, PreviousDigest: previous, Entries: cloneEntries(image.Entries[start:end]), Commit: commit})
+		commit := image.Commit
+		if commit > end {
+			commit = end
+		}
+		acks, e := peer.Sync(ctx, Frame{Group: image.Group, Epoch: image.Epoch, PreviousIndex: r.Received, PreviousDigest: previous, Entries: entries, Commit: commit})
 		if e != nil {
 			return nil, e
 		}
@@ -83,10 +118,13 @@ func shipPeer(ctx context.Context, peer Peer, image diskImage, batchEntries, bat
 			return nil, fmt.Errorf("empty replication receipt")
 		}
 		next := acks[0]
-		if next.ID != r.ID || next.Group != image.Group || next.Epoch != image.Epoch || next.Received < image.Base+end || next.Committed < commit {
+		if next.ID != r.ID || next.Group != image.Group || next.Epoch != image.Epoch || next.Received < end || next.Committed < commit {
 			return nil, E(Conflict, "invalid replication progress")
 		}
-		if image.Base+end == last {
+		if d, ok := source.digestAt(next.Received); !ok || next.LastDigest != d {
+			return nil, E(Conflict, "replication receipt has an unproven prefix")
+		}
+		if end == last {
 			return acks, nil
 		}
 		if next.Received <= r.Received {
@@ -102,12 +140,24 @@ func (n *Node) send(ctx context.Context) <-chan shipBatch {
 	// A shallow immutable entry copy isolates workers that outlive an early ACK.
 	// Application byte buffers and checkpoint buffers are never mutated in place.
 	image := n.image
-	image.Entries = append([]Entry(nil), image.Entries...)
+	source := logSource{image: image, last: n.last()}
+	if n.indexed {
+		source.read = n.options.LogStore.Read
+	} else {
+		image.Entries = append([]Entry(nil), image.Entries...)
+		source.image = image
+		source.read = func(first, end uint64) ([]Entry, error) {
+			if first <= image.Base || end < first || end > source.last+1 {
+				return nil, ErrCompacted
+			}
+			return cloneEntries(image.Entries[first-image.Base-1 : end-image.Base-1]), nil
+		}
+	}
 	batchEntries, batchBytes := n.options.BatchEntries, n.options.BatchBytes
 	out := make(chan shipBatch, len(n.options.Downstream))
 	for _, peer := range n.options.Downstream {
 		go func(peer Peer) {
-			acks, err := shipPeer(ctx, peer, image, batchEntries, batchBytes)
+			acks, err := shipPeer(ctx, peer, source, batchEntries, batchBytes)
 			if err != nil {
 				acks = nil
 			}
@@ -173,11 +223,16 @@ func (n *Node) Sync(ctx context.Context, f Frame) ([]Receipt, error) {
 		}
 	} else {
 		end := f.PreviousIndex + uint64(len(f.Entries))
-		if end < f.PreviousIndex || f.Commit > end || f.PreviousIndex > n.last() {
+		if end < f.PreviousIndex || end == ^uint64(0) || f.Commit > end || f.PreviousIndex > n.last() {
 			return nil, E(Invalid, "invalid log/commit boundary")
 		}
 		if err := validateEntries(f.Entries, f.PreviousIndex, f.PreviousDigest, n.image.Epoch); err != nil {
 			return nil, err
+		}
+		for _, e := range f.Entries {
+			if len(e.Data) > n.options.MaxPayload {
+				return nil, E(Invalid, "replication payload exceeds maximum")
+			}
 		}
 		// Legacy full-prefix frames remain valid when their retained overlap agrees.
 		if f.PreviousIndex < n.image.Base {
@@ -187,23 +242,27 @@ func (n *Node) Sync(ctx context.Context, f Frame) ([]Receipt, error) {
 			if f.Entries[n.image.Base-f.PreviousIndex-1].Digest != n.image.BaseDigest {
 				return nil, E(Conflict, "checkpoint prefix mismatch")
 			}
-		} else if previous, _ := imageDigest(n.image, f.PreviousIndex); previous != f.PreviousDigest {
+		} else if previous, ok := n.digestAt(f.PreviousIndex); !ok || previous != f.PreviousDigest {
 			return nil, E(Conflict, "log prefix mismatch")
 		}
 		for _, e := range f.Entries {
 			if e.LSN > n.image.Base && e.LSN <= n.last() {
-				if d, _ := imageDigest(n.image, e.LSN); d != e.Digest {
+				if d, ok := n.digestAt(e.LSN); !ok || d != e.Digest {
 					return nil, E(Conflict, "divergent log requires fenced recovery")
 				}
 			}
 		}
 		changed := false
 		if end > n.last() {
-			n.image.Entries = append(n.image.Entries, f.Entries[n.last()-f.PreviousIndex:]...)
+			n.appendEntries(f.Entries[n.last()-f.PreviousIndex:])
 			changed = true
 		}
 		for n.image.Commit < f.Commit {
-			if _, err := n.machine.Apply(bytes.Clone(n.image.Entries[n.image.Commit-n.image.Base].Data)); err != nil {
+			entry, err := n.entry(n.image.Commit + 1)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := n.machine.Apply(bytes.Clone(entry.Data)); err != nil {
 				n.failed = err
 				return nil, E(InDoubt, "state machine apply failed: %v", err)
 			}

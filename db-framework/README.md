@@ -38,7 +38,7 @@ go run ./cmd/dbplan scaffold -profile kv -out /tmp/example-kv-db -root ..
 
 演示启动三个真实 TCP 节点，交错承载三个一主两从分片，并以 bbolt 完成跨分片事务。graph/edge 是示例 KV 键，尚非图数据库模型。业务组装见 [demo.go](demo.go)，公开选项见 [options.go](options.go)。
 
-复制默认通过 OpenEngine 按条目保存日志及元数据，复用 Memory/bbolt/Pebble 的原子批次。NodeOptions.OpenLog 可注入独立日志；Replica.Checkpoint 显式执行保守检查点回收，ShardOptions.BatchEntries/BatchBytes 控制增量批次。
+复制默认通过 OpenEngine 按位置读取 v4 引擎日志，复用 Memory/bbolt/Pebble 的原子批次。NodeOptions.OpenLog 可注入独立分段 WAL；ShardOptions 提供缓存、恢复预算、日志保留上限和检查点阈值，既有维护循环执行安全回收。详见[日志资源控制](docs/10-log-resource-control.md)。
 
 生成项目使用业务 Options，默认包含 README.md（中文）和 README.en.md（英文）。当前 KV 有具体模型，其他数据库模板明确返回 unsupported。尚未发布远程模块，本地通过 replace 连接三个目录。
 
@@ -81,9 +81,9 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 
 ## 迁移与范围
 
-旧 dbplan/replication 导入改为 dbplan/cluster/replication，不再存在独立复制 go.mod。新增增量日志路径使用 v3 检查点，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取 v3，当前不保证混合版本滚动升级。
+旧 dbplan/replication 导入改为 dbplan/cluster/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
 
-当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。本地 MVCC 仍为独立 API；分段 WAL、流式大快照、全局隔离、完整数据库协议和生产运维继续按后续项目推进。
+当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。本地 MVCC 仍为独立 API；分段 WAL、日志按需读取和恢复预算已实现，流式大快照、全局隔离、完整数据库协议和生产运维继续按后续项目推进。
 
 已验证三个独立框架进程完成跨分片事务，在 PREPARE/持久提交决定后强杀协调或参与节点并恢复；也覆盖实际进程隔离后的远端受控切换、活动事务恢复互斥、回复丢失及 TLS。已增加持久拓扑、权威 epoch 校验和旧副本重新加入；完整数据库协议、在线成员重配和多活管理控制面尚待后续实现。详见[多进程运行与所有权](docs/07-multiprocess-runtime.md)及[增量日志与恢复](docs/06-incremental-log-and-recovery.md)。
 
@@ -99,3 +99,4 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 - [多进程运行与协调器所有权](docs/07-multiprocess-runtime.md)
 - [拓扑元数据与故障副本重新加入](docs/08-topology-and-rejoin.md)
 - [统一多模型内核与实施边界](docs/09-unified-multimodel-kernel.md)
+- [日志按需读取、分段 WAL 与资源控制](docs/10-log-resource-control.md)

@@ -364,7 +364,13 @@ func TestWALCrashHelper(t *testing.T) {
 	if os.Getenv("DBPLAN_WAL_CHILD") != "1" {
 		return
 	}
-	log, err := r.OpenFileLog(r.FileLogOptions{Path: os.Getenv("DBPLAN_WAL_PATH")})
+	var log r.LogStore
+	var err error
+	if os.Getenv("DBPLAN_WAL_SEGMENTED") == "1" {
+		log, err = r.OpenSegmentedLog(r.SegmentedLogOptions{Path: os.Getenv("DBPLAN_WAL_PATH")})
+	} else {
+		log, err = r.OpenFileLog(r.FileLogOptions{Path: os.Getenv("DBPLAN_WAL_PATH")})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,12 +386,15 @@ func TestWALCrashHelper(t *testing.T) {
 		time.Sleep(time.Hour)
 	}
 }
-func TestAcknowledgedWALSurvivesProcessKill(t *testing.T) {
+func testAcknowledgedWALSurvivesProcessKill(t *testing.T, useSegments bool) {
 	path := filepath.Join(t.TempDir(), "g.wal")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWALCrashHelper$")
 	cmd.Env = append(os.Environ(), "DBPLAN_WAL_CHILD=1", "DBPLAN_WAL_PATH="+path)
+	if useSegments {
+		cmd.Env = append(cmd.Env, "DBPLAN_WAL_SEGMENTED=1")
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +412,8 @@ func TestAcknowledgedWALSurvivesProcessKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: openLog(t, path)})
+	log := openRecoveryLog(t, path, useSegments)
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log})
 	if value(t, n) != 9 {
 		t.Fatal("acknowledged write lost after SIGKILL")
 	}
@@ -415,4 +425,15 @@ func TestAcknowledgedWALSurvivesProcessKill(t *testing.T) {
 	if err = json.Unmarshal(result.Data, &out); err != nil || out.Value != 9 {
 		t.Fatal("dedup evidence lost", out, err)
 	}
+}
+
+func openRecoveryLog(t *testing.T, path string, useSegments bool) r.LogStore {
+	if useSegments {
+		return segmented(t, path)
+	}
+	return openLog(t, path)
+}
+func TestAcknowledgedWALSurvivesProcessKill(t *testing.T) {
+	t.Run("file", func(t *testing.T) { testAcknowledgedWALSurvivesProcessKill(t, false) })
+	t.Run("segmented", func(t *testing.T) { testAcknowledgedWALSurvivesProcessKill(t, true) })
 }
