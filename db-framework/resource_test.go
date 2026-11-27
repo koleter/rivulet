@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet/replication"
 )
 
 func TestMaintenanceCheckpointAcrossAllReplicasPreservesTransactions(t *testing.T) {

@@ -22,7 +22,7 @@ func TestGeneratedIndependentProjects(t *testing.T) {
 			// This consumer is outside the framework module. It must be able to
 			// implement protocols and name public return types without internal imports.
 			publicAPI := `package main
-import("context";"dbplan/rivulet";"dbplan/framework";"dbplan/framework/api";"dbplan/framework/model";"dbplan/framework/model/kv";txn "dbplan/framework/transaction")
+import("context";"github.com/koleter/rivulet";"dbplan/framework";"dbplan/framework/api";"dbplan/framework/model";"dbplan/framework/model/kv";txn "dbplan/framework/transaction")
 type customProtocol struct{}
 func(customProtocol)Name()string{return "custom"}
 func(customProtocol)Execute(ctx context.Context,c txn.Coordinator,r api.Request)(api.Record,error){return c.Execute(ctx,r)}

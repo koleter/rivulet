@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 // ConfigurationReplica is an optional administration extension. All methods

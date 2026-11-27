@@ -99,9 +99,9 @@ model.Catalog 是本轮新增的原生模型组合入口，直接满足 model.Pl
 | 旧位置 | 当前位置 |
 | --- | --- |
 | db-cluster 目录 | rivulet 目录 |
-| dbplan/cluster | dbplan/rivulet |
-| dbplan/replication | dbplan/rivulet/replication |
-| dbplan/replication/httptransport | dbplan/rivulet/replication/httptransport |
+| dbplan/cluster | github.com/koleter/rivulet |
+| dbplan/replication | github.com/koleter/rivulet/replication |
+| dbplan/replication/httptransport | github.com/koleter/rivulet/replication/httptransport |
 | db-contracts | db-framework/api |
 | db-model | db-framework/model |
 | db-routing、db-placement | db-framework/policy 对应包 |

@@ -11,8 +11,8 @@ import (
 	"dbplan/framework/internal/replica"
 	"dbplan/framework/model"
 	"dbplan/framework/policy/routing"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type ShardRoute struct {

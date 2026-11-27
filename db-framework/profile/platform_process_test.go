@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"dbplan/framework/model"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet/replication"
 )
 
 func TestRealAgentProcessSwitchRejoinAndSupervisorCrash(t *testing.T) {

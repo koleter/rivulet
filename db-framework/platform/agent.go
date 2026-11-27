@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 // Spec is declared by the operator, never supplied in an HTTP request. The child

@@ -20,8 +20,8 @@ import (
 	"dbplan/framework"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
-	"dbplan/rivulet"
-	"dbplan/rivulet/topologyhttp"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/topologyhttp"
 )
 
 // Options belongs to this example application. No module reads config files.

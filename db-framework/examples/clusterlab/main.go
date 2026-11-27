@@ -21,9 +21,9 @@ import (
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/profile"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
 	mysql "github.com/go-sql-driver/mysql"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type options struct {

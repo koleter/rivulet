@@ -51,7 +51,7 @@ framework.TopologyFromOptions 可生成初始元数据，StoredTopology.CompareA
 
 ## 复用到其他项目
 
-只需要复制时，引入 dbplan/rivulet/replication，提供 StateMachine 和 LogStore（旧 StateStore 仍支持）；只需要集群维护时，引入 dbplan/rivulet，使用 Membership 或自定义 Target。模块各有 README 和可独立运行的 examples，两种能力位于同一个模块，均不依赖 db-framework，可按包使用。
+只需要复制时，引入 github.com/koleter/rivulet/replication，提供 StateMachine 和 LogStore（旧 StateStore 仍支持）；只需要集群维护时，引入 github.com/koleter/rivulet，使用 Membership 或自定义 Target。模块各有 README 和可独立运行的 examples，两种能力位于同一个模块，均不依赖 db-framework，可按包使用。
 
 数据库框架内部通过 replica.New 传入状态机与按条目引擎适配器，复制节点直接满足 rivulet.Target。新 LogStore 使用 v3 镜像，支持导入旧 v2；v1 仍需显式迁移。旧程序不能读取 v3，当前不支持混合版本滚动升级。
 

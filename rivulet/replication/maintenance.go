@@ -2,8 +2,8 @@ package replication
 
 import (
 	"context"
-	"dbplan/rivulet"
 	"fmt"
+	"github.com/koleter/rivulet"
 )
 
 // MaintenanceState survives process death. Role remains Maintenance until the

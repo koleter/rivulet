@@ -19,9 +19,9 @@ import (
 
 	"dbplan/framework"
 	core "dbplan/framework/api"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
-	"dbplan/rivulet/topologyhttp"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/topologyhttp"
 )
 
 func rejoinClientOptions(dir string, addresses map[string]string, metadataURL string) framework.ClientOptions {

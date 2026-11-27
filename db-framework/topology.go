@@ -7,8 +7,8 @@ import (
 	"sort"
 
 	core "dbplan/framework/api"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 // TopologyFromOptions creates initial runtime metadata, not a configuration file.

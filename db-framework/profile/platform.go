@@ -11,8 +11,8 @@ import (
 
 	"dbplan/framework"
 	"dbplan/framework/platform"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type AgentConfig struct {

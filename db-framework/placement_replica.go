@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"dbplan/framework/internal/replica"
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
 )
 
 func conditionFromPolicy(p rivulet.ReplicationPolicy) (r.AckPolicy, r.Condition, error) {

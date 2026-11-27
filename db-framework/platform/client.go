@@ -3,9 +3,9 @@ package platform
 import (
 	"bytes"
 	"context"
-	"dbplan/rivulet"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"net/http"
 	"strings"

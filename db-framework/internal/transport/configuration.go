@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type configurationRequest struct {

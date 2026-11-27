@@ -14,8 +14,8 @@ import (
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	txn "dbplan/framework/transaction"
-	"dbplan/rivulet/replication"
 	"dbplan/storage"
+	"github.com/koleter/rivulet/replication"
 )
 
 type Options struct{ Directory string }

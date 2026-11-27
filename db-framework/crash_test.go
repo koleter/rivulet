@@ -15,8 +15,8 @@ import (
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
-	"dbplan/rivulet/replication"
 	"dbplan/storage"
+	"github.com/koleter/rivulet/replication"
 )
 
 func crashOptions(dir, backend string) framework.Options {

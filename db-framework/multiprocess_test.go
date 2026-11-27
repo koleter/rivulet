@@ -17,9 +17,9 @@ import (
 
 	"dbplan/framework"
 	core "dbplan/framework/api"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
 	"dbplan/storage"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 // Hooks use ONLY public transport contracts. They pause real participant RPC,

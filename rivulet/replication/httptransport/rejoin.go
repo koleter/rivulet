@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	r "dbplan/rivulet/replication"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type recoveryInstall struct {

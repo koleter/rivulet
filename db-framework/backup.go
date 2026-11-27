@@ -16,8 +16,8 @@ import (
 
 	core "dbplan/framework/api"
 	"dbplan/framework/backupformat"
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type BackupOptions = backupformat.Options

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	r "dbplan/rivulet/replication"
+	r "github.com/koleter/rivulet/replication"
 )
 
 func TestCoordinatorEpochCannotAppendOrQueryAfterGenerationChange(t *testing.T) {

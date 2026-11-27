@@ -3,7 +3,7 @@ package profile
 import (
 	"context"
 	"dbplan/framework"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet/replication"
 )
 
 // The embedded profile has no externally accessible framework RPC listener.

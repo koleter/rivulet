@@ -79,13 +79,13 @@ The [framework multiprocess KV example](examples/clusterkv/README.en.md) runs th
 - framework/transaction: protocol, participant, resource, and coordinator interfaces and RecoveryGate, plus Saga and Outbox/Inbox.
 - framework/scaffold: project generation.
 
-Database state machines, replication adaptation, the built-in coordinator, and RPC implementations live under internal. Server/client/transport contracts are public. Import dbplan/rivulet for cluster capabilities and dbplan/rivulet/replication for optional replication. They share Role/Status/StateStore; replication nodes can be passed directly to the cluster controller.
+Database state machines, replication adaptation, the built-in coordinator, and RPC implementations live under internal. Server/client/transport contracts are public. Import github.com/koleter/rivulet for cluster capabilities and github.com/koleter/rivulet/replication for optional replication. They share Role/Status/StateStore; replication nodes can be passed directly to the cluster controller.
 
 Heterogeneous transactions are enabled through options. External resources are called when the feature is used, without remote capability preflight at startup.
 
 ## Migration and scope
 
-Replace old dbplan/replication imports with dbplan/rivulet/replication. Replication no longer has its own go.mod. Wire/snapshot images remain v3. The default engine namespace is v4, migrates v3 records in bounded pages, and still imports legacy v2 images once. Old engine readers are explicitly rejected after upgrade. Older v1 data still requires explicit migration. Old binaries cannot read the upgraded engine format; mixed-version rolling upgrades are not guaranteed.
+Replace old dbplan/replication imports with github.com/koleter/rivulet/replication. Replication no longer has its own go.mod. Wire/snapshot images remain v3. The default engine namespace is v4, migrates v3 records in bounded pages, and still imports legacy v2 images once. Old engine readers are explicitly rejected after upgrade. Older v1 data still requires explicit migration. Old binaries cannot read the upgraded engine format; mixed-version rolling upgrades are not guaranteed.
 
 Incremental logging, position-based replication, and conservative checkpoint collection are implemented. The registry and authority still require single active owners. The standalone storage MVCC reference API remains compatible. The default framework execution layer now stores records and versions incrementally, supports coordinated consistent snapshots, point-read certified writes, safe version GC, and streaming checkpoints/bootstrap. Indexed engine logs, a segmented WAL, bounded entry caches, recovery budgets, retention limits, and threshold-based safe checkpoints are implemented. Streamed fenced-rejoin, backup/restore, process supervision and metrics are available; predicate/range isolation, complete database protocols and a production SLA remain outside the implemented scope. See [stored MVCC and snapshots](docs/11-stored-mvcc-and-snapshots.md) and run `go run ./examples/snapshot`. See [log resource control](docs/10-log-resource-control.md).
 

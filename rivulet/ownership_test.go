@@ -5,8 +5,8 @@ package rivulet_test
 import (
 	"bufio"
 	"context"
-	"dbplan/rivulet"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"os"
 	"os/exec"
 	"path/filepath"

@@ -4,8 +4,8 @@ import (
 	"context"
 
 	core "dbplan/framework/api"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type rejoinInstall struct {

@@ -17,9 +17,9 @@ import (
 	"dbplan/framework/policy/placement"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
 	"dbplan/storage"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type Framework struct {

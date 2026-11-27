@@ -10,8 +10,8 @@ import (
 
 	"dbplan/framework"
 	core "dbplan/framework/api"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 // RestoreConfig is applied only to an empty replica, in a new topology epoch.

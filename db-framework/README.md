@@ -79,13 +79,13 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 - framework/transaction：协议、参与者、资源、协调器接口及 RecoveryGate，Saga 和 Outbox/Inbox。
 - framework/scaffold：项目生成。
 
-数据库状态机、复制适配、内置协调器和 RPC 实现放在 internal，服务端/客户端/传输契约公开。集群能力导入 dbplan/rivulet；可选复制导入 dbplan/rivulet/replication。共享 Role/Status/StateStore，复制节点可直接交给集群控制器。
+数据库状态机、复制适配、内置协调器和 RPC 实现放在 internal，服务端/客户端/传输契约公开。集群能力导入 github.com/koleter/rivulet；可选复制导入 github.com/koleter/rivulet/replication。共享 Role/Status/StateStore，复制节点可直接交给集群控制器。
 
 异构事务仍按配置开启、实际使用时调用外部资源，启动不做远端能力预检。
 
 ## 迁移与范围
 
-旧 dbplan/replication 导入改为 dbplan/rivulet/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
+旧 dbplan/replication 导入改为 github.com/koleter/rivulet/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
 
 当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。默认执行层已按记录存储用户数据、版本、锁、分支及决定，支持一致快照、点读认证写入、安全版本 GC，以及流式检查点/空副本引导；已增加流式重加入、备份恢复、代理和指标；范围/谓词隔离、完整数据库协议和生产 SLA 仍未提供。见[存储化 MVCC 与快照](docs/11-stored-mvcc-and-snapshots.md)。
 

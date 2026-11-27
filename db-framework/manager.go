@@ -2,8 +2,8 @@ package framework
 
 import (
 	"context"
-	"dbplan/rivulet"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"time"
 )
 

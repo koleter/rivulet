@@ -10,8 +10,8 @@ import (
 	"io"
 	"sync"
 
-	r "dbplan/rivulet/replication"
 	"dbplan/storage"
+	r "github.com/koleter/rivulet/replication"
 )
 
 // Each install writes a fresh generation in bounded batches, then publishes a

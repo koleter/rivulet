@@ -20,9 +20,9 @@ import (
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/session"
 	txn "dbplan/framework/transaction"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
 	"dbplan/storage"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type Runtime struct {

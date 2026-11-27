@@ -8,8 +8,8 @@ import (
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/transport"
 	"dbplan/framework/model"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 // Database is the common application boundary for embedded and remote use.

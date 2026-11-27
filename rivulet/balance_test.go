@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	c "dbplan/rivulet"
+	c "github.com/koleter/rivulet"
 )
 
 func TestBalancePreservesReplicaCountsPolicyAndInput(t *testing.T) {

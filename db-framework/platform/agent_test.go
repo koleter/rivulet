@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 // The helper honors the same lifetime-lock and lifeline contract as dbplan serve.

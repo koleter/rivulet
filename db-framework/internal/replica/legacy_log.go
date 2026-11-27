@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"sync"
 
-	r "dbplan/rivulet/replication"
 	"dbplan/storage"
+	r "github.com/koleter/rivulet/replication"
 )
 
 // legacyEngineLog reuses the selected engine's atomic batches. Ordinary writes store

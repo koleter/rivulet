@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"dbplan/framework/backupformat"
-	"dbplan/rivulet"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,7 +15,7 @@ import (
 	"time"
 
 	core "dbplan/framework/api"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet/replication"
 )
 
 type Coordinator interface {

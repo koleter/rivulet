@@ -2,9 +2,9 @@ package framework
 
 import (
 	"context"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
 	"fmt"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 	"io"
 )
 

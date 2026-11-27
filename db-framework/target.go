@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 // RemoteTarget adapts administration RPC to the cluster control contract.

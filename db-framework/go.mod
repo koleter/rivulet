@@ -3,7 +3,7 @@ module dbplan/framework
 go 1.25.0
 
 require (
-	dbplan/rivulet v0.0.0
+	github.com/koleter/rivulet v0.0.0
 	dbplan/storage v0.0.0
 	github.com/go-mysql-org/go-mysql v1.16.0
 	github.com/go-sql-driver/mysql v1.10.0
@@ -52,6 +52,6 @@ require (
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
 
-replace dbplan/rivulet => ../rivulet
+replace github.com/koleter/rivulet => ../rivulet
 
 replace dbplan/storage => ../db-storage

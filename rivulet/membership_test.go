@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 func TestMembershipIncarnationsAndRestart(t *testing.T) {

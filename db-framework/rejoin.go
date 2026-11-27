@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 type RejoinBackendOptions struct {

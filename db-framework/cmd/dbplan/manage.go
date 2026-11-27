@@ -15,8 +15,8 @@ import (
 
 	"dbplan/framework"
 	"dbplan/framework/profile"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 func loadConfig(path string) (profile.Config, error) {

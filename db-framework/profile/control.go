@@ -12,8 +12,8 @@ import (
 
 	"dbplan/framework"
 	"dbplan/framework/policy/routing"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 // Control assembles trusted administration clients independently of data-node

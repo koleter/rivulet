@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 type reply struct {

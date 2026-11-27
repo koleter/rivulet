@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	core "dbplan/framework/api"
-	r "dbplan/rivulet/replication"
 	"dbplan/storage"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type measuredEngine struct {

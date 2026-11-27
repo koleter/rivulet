@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"dbplan/framework"
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 func TestMetadataClientDoesNotAcceptAnOldEpochPrimary(t *testing.T) {

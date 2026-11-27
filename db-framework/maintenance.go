@@ -3,7 +3,7 @@ package framework
 import (
 	"context"
 	core "dbplan/framework/api"
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 // MaintenanceService holds a durable transaction-domain write barrier. The

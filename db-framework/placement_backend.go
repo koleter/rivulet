@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type PlacementBackendOptions struct {

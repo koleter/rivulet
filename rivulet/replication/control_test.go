@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type deferredPeer struct{ node *r.Node }

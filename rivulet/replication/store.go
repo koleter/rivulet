@@ -1,6 +1,6 @@
 package replication
 
-import "dbplan/rivulet"
+import "github.com/koleter/rivulet"
 
 // Store implementations are shared with cluster maintenance, while each
 // component still owns a separate instance/slot/path.

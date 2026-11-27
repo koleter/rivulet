@@ -1,7 +1,7 @@
 package framework
 
 import (
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet/replication"
 	"sort"
 )
 

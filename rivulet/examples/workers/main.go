@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 func main() {

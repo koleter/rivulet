@@ -22,9 +22,9 @@ import (
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
-	"dbplan/rivulet/replication"
-	"dbplan/rivulet/topologyhttp"
 	"dbplan/storage"
+	"github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/topologyhttp"
 )
 
 type Options struct {

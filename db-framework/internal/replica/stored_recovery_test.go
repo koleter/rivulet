@@ -13,8 +13,8 @@ import (
 
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/transport"
-	r "dbplan/rivulet/replication"
 	"dbplan/storage"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type commitFault struct {

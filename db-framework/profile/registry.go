@@ -16,8 +16,8 @@ import (
 	"dbplan/framework/query/kvsql"
 	"dbplan/framework/session"
 	kvsession "dbplan/framework/session/kv"
-	"dbplan/rivulet/replication"
 	"dbplan/storage"
+	"github.com/koleter/rivulet/replication"
 )
 
 type Capability string

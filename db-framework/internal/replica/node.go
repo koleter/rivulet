@@ -5,17 +5,17 @@ package replica
 import (
 	"bytes"
 	"context"
-	"dbplan/rivulet"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"time"
 
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/execution"
-	r "dbplan/rivulet/replication"
 	"dbplan/storage"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type Node struct{ *r.Node }

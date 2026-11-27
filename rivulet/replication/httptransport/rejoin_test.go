@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	r "dbplan/rivulet/replication"
-	"dbplan/rivulet/replication/example/counter"
-	"dbplan/rivulet/replication/httptransport"
+	r "github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/replication/example/counter"
+	"github.com/koleter/rivulet/replication/httptransport"
 )
 
 func TestIndependentHTTPRejoinAndOptIn(t *testing.T) {

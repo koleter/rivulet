@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"dbplan/rivulet"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"os"
 	"os/signal"

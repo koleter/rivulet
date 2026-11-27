@@ -12,8 +12,8 @@ import (
 	"dbplan/framework"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
 )
 
 func TestConfiguredClusterExpandsMovesRemovesAndRestartsWithoutChangingKeyRoute(t *testing.T) {

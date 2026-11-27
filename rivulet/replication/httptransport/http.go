@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	rep "dbplan/rivulet/replication"
+	rep "github.com/koleter/rivulet/replication"
 )
 
 type failure struct{ Error *rep.Error }

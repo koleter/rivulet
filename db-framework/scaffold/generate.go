@@ -54,7 +54,7 @@ var databaseModel model.Plugin=selectedModel{}
 `, o.Profile, o.Profile+" model is not implemented; add model semantics and its protocol here")
 	}
 	main := `package main
-import("context";"fmt";"os";"dbplan/framework";"dbplan/framework/model";"dbplan/rivulet/replication";"dbplan/framework/policy/routing";"dbplan/storage";txn "dbplan/framework/transaction")
+import("context";"fmt";"os";"dbplan/framework";"dbplan/framework/model";"github.com/koleter/rivulet/replication";"dbplan/framework/policy/routing";"dbplan/storage";txn "dbplan/framework/transaction")
 func options()framework.Options{
  router,_:=routing.New([]string{"default"})
  return framework.Options{Model:databaseModel,Router:router,JournalShard:"default",Transactions:txn.Options{Local:true},Nodes:[]framework.NodeOptions{{ID:"local",OpenEngine:func(string)(storage.Engine,error){return storage.NewMemory(),nil}}},Shards:[]framework.ShardOptions{{ID:"default",Primary:"local",Epoch:1,AckPolicy:replication.Count(0),AckCondition:replication.Received{}}}}

@@ -4,7 +4,7 @@
 
 Maintenance is a durable quarantine role for surviving replicas restarting during a persisted switch. Inject rivulet.SwitchTicket through Options.SwitchRecovery; local committed evidence, roles, and old/new epochs must match, and empty storage cannot impersonate a survivor. Business reads/writes, ordinary replication, and ACKs remain disabled after role changes. Status.ControlRole/ControlReady/SwitchID expose control evidence. Call ReleaseSwitch only after verifying publication. Framework administration RPC checks LastSwitch; direct package users must perform this check themselves. The standalone httptransport does not yet expose release RPC; use the Go API or an application Transport.
 
-Import `dbplan/rivulet/replication`; this package shares rivulet's go.mod and version. It supports one primary with one or multiple replicas and direct/cascading replication without Raft. The cluster controller and application supply authority and fencing.
+Import `github.com/koleter/rivulet/replication`; this package shares rivulet's go.mod and version. It supports one primary with one or multiple replicas and direct/cascading replication without Raft. The cluster controller and application supply authority and fencing.
 
 ## Interfaces and implementations
 
@@ -81,4 +81,4 @@ The LogStore path uses v3 checkpoint images and can read/import legacy v2 images
 
 Legacy OpenFileLog uses version 1, retains its suffix in memory, and replaces the file at checkpoint. OpenSegmentedLog uses a private directory with segment files, disk offset indexes, and a version 1 atomic manifest; Node keeps a bounded entry cache. Small segment descriptors grow with retained segment count. Recovery bandwidth throttling, dynamic membership, and cross-process authority arbitration are not implemented. Legacy JSON HTTP requests/responses retain size limits. Optional StreamMachine/StreamLogStore/CheckpointPeer and Probe.Streaming enable streamed checkpoints and default framework HTTP bootstrap; standalone httptransport still uses the legacy full-image path. Durability depends on the actual storage and its fsync/atomic-replacement contract. No Raft protocol is used.
 
-See [log resource control](../../db-framework/docs/10-log-resource-control.md) for parameters, v4 engine migration, and remaining full-snapshot memory costs. Run `go run ./examples/segmented` from rivulet for an executable example.
+See [resource control interfaces](resources.go) and the [segmented log](segmented.go) for budgets, caching and collection. Run `go run ./examples/segmented` from rivulet for an executable example.

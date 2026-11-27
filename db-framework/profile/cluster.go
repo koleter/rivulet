@@ -20,10 +20,10 @@ import (
 	"dbplan/framework/model"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/session"
-	"dbplan/rivulet"
-	"dbplan/rivulet/replication"
-	"dbplan/rivulet/topologyhttp"
 	"dbplan/storage"
+	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/topologyhttp"
 )
 
 type ClusterNode struct {

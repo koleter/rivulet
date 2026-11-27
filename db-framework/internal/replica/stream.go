@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 
-	r "dbplan/rivulet/replication"
 	"dbplan/storage"
+	r "github.com/koleter/rivulet/replication"
 )
 
 func (s *engineLog) InstallStream(state r.LogState, reader io.Reader) error {

@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	r "dbplan/rivulet/replication"
-	"dbplan/rivulet/replication/example/counter"
+	r "github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/replication/example/counter"
 )
 
 type streamCounter struct{ r.StateMachine }

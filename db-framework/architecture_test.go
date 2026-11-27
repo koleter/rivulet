@@ -19,17 +19,21 @@ func TestIndependentLibraryDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, library := range []struct{ name, directory string }{{"storage", "db-storage"}, {"rivulet", "rivulet"}} {
+	const rivuletModule = "github.com/koleter/rivulet"
+	isProjectModule := func(path string) bool {
+		return strings.HasPrefix(path, "dbplan/") || path == rivuletModule || strings.HasPrefix(path, rivuletModule+"/")
+	}
+	for _, library := range []struct{ name, directory, module string }{{"storage", "db-storage", "dbplan/storage"}, {"rivulet", "rivulet", rivuletModule}} {
 		name := library.name
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(root, library.directory)
-			own := "dbplan/" + name
+			own := library.module
 			module, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, word := range strings.Fields(string(module)) {
-				if strings.HasPrefix(word, "dbplan/") && word != own {
+				if isProjectModule(word) && word != own {
 					t.Fatalf("local module dependency: %s", word)
 				}
 			}
@@ -49,7 +53,7 @@ func TestIndependentLibraryDependencies(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if strings.HasPrefix(imported, "dbplan/") && imported != own && !strings.HasPrefix(imported, own+"/") {
+					if isProjectModule(imported) && imported != own && !strings.HasPrefix(imported, own+"/") {
 						t.Errorf("%s imports %s", path, imported)
 					}
 				}
