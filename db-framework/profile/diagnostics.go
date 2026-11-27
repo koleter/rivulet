@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 type Diagnostics struct {
@@ -58,7 +58,7 @@ func (r *Runtime) Diagnostics(ctx context.Context, probe bool) Diagnostics {
 		return d
 	}
 	for _, g := range t.Groups {
-		if g.Switch != nil || (g.ChangeID != "" && t.Placements[g.ChangeID].Stage != cluster.PlacementCopying) {
+		if g.Switch != nil || (g.ChangeID != "" && t.Placements[g.ChangeID].Stage != rivulet.PlacementCopying) {
 			d.Ready = false
 			d.Reason = "ownership transition"
 			return d

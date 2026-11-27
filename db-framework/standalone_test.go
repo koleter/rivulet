@@ -17,7 +17,7 @@ func TestReusableModulesInIndependentCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := t.TempDir()
-	for _, name := range []string{"db-cluster"} {
+	for _, name := range []string{"rivulet"} {
 		source := filepath.Join(root, name)
 		destination := filepath.Join(target, name)
 		err = filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
@@ -42,7 +42,7 @@ func TestReusableModulesInIndependentCheckout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []struct{ module, example string }{{"db-cluster", "counter"}, {"db-cluster", "workers"}} {
+	for _, c := range []struct{ module, example string }{{"rivulet", "counter"}, {"rivulet", "workers"}} {
 		for _, args := range [][]string{{"list", "-m", "all"}, {"run", "./examples/" + c.example}} {
 			cmd := exec.Command("go", args...)
 			cmd.Dir = filepath.Join(target, c.module)

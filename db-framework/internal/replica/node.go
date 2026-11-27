@@ -5,16 +5,16 @@ package replica
 import (
 	"bytes"
 	"context"
-	"dbplan/cluster"
+	"dbplan/rivulet"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"time"
 
-	r "dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/execution"
+	r "dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 
@@ -24,7 +24,7 @@ type Options struct {
 	Epoch                    uint64
 	Role                     r.Role
 	RejoinID                 string
-	SwitchRecovery           *cluster.SwitchTicket
+	SwitchRecovery           *rivulet.SwitchTicket
 	Engine                   storage.Engine
 	LogStore                 r.LogStore
 	BatchEntries, BatchBytes int
@@ -39,7 +39,7 @@ type Options struct {
 	TimeoutPolicy            r.TimeoutPolicy
 	Timeout                  time.Duration
 	Promotion                *r.PrimaryOptions
-	Configuration            *cluster.ConfigurationTicket
+	Configuration            *rivulet.ConfigurationTicket
 }
 type engineStore struct {
 	engine storage.Engine

@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
-	"dbplan/cluster/topologyhttp"
 	"dbplan/framework"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
+	"dbplan/rivulet/topologyhttp"
 )
 
 func coldPause(stage string) {
@@ -33,9 +33,9 @@ func coldPause(stage string) {
 	}
 }
 
-type coldStore struct{ cluster.TopologyStore }
+type coldStore struct{ rivulet.TopologyStore }
 
-func (s coldStore) CompareAndSwap(ctx context.Context, v uint64, t cluster.Topology) error {
+func (s coldStore) CompareAndSwap(ctx context.Context, v uint64, t rivulet.Topology) error {
 	g := t.Groups["a"]
 	if g.Switch == nil && g.LastSwitch != nil {
 		coldPause("before-publication")
@@ -73,16 +73,16 @@ func TestColdManagerProcessHelper(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	path := os.Getenv("DBPLAN_COLD_STATE")
-	file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: path})
+	file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file})
+	store, err := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file})
 	if err != nil {
 		t.Fatal(err)
 	}
 	required, _ := strconv.ParseUint(os.Getenv("DBPLAN_COLD_REQUIRED"), 10, 64)
-	m, err := framework.NewManager(framework.ManagerOptions{Store: coldStore{store}, Ownership: cluster.FileOwnership{Path: path + ".lock"}, Transport: coldTransport{framework.NewHTTPTransport(framework.HTTPOptions{AllowAdministration: true})}, Promotion: cluster.Priority{}, Evidence: cluster.EvidenceFunc(func(context.Context, string, uint64) (uint64, error) { return required, nil }), Fencer: cluster.FenceFunc(func(ctx context.Context, node string, epoch uint64) error {
+	m, err := framework.NewManager(framework.ManagerOptions{Store: coldStore{store}, Ownership: rivulet.FileOwnership{Path: path + ".lock"}, Transport: coldTransport{framework.NewHTTPTransport(framework.HTTPOptions{AllowAdministration: true})}, Promotion: rivulet.Priority{}, Evidence: rivulet.EvidenceFunc(func(context.Context, string, uint64) (uint64, error) { return required, nil }), Fencer: rivulet.FenceFunc(func(ctx context.Context, node string, epoch uint64) error {
 		req, err := http.NewRequestWithContext(ctx, "POST", os.Getenv("DBPLAN_COLD_PLATFORM")+"/fence?node="+node, nil)
 		if err != nil {
 			return err
@@ -131,11 +131,11 @@ func TestColdSwitchRecoveryAcrossAllProcessDeaths(t *testing.T) {
 				}
 				encoded, _ := json.Marshal(addresses)
 				path := filepath.Join(dir, "topology.state")
-				file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: path})
+				file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: path})
 				if err != nil {
 					t.Fatal(err)
 				}
-				writer, _ := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file})
+				writer, _ := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file})
 				initial, err := framework.TopologyFromOptions(nodeRuntimeOptions(dir, "n1", addresses, followers))
 				if err != nil {
 					t.Fatal(err)
@@ -143,7 +143,7 @@ func TestColdSwitchRecoveryAcrossAllProcessDeaths(t *testing.T) {
 				if err = writer.CompareAndSwap(ctx, 0, initial); err != nil {
 					t.Fatal(err)
 				}
-				reader, _ := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file, ReadOnly: true})
+				reader, _ := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file, ReadOnly: true})
 				mux := http.NewServeMux()
 				mux.Handle("/topology", topologyhttp.NewHandler(reader))
 				platform := httptest.NewServer(mux)
@@ -345,12 +345,12 @@ func TestColdSwitchRecoveryAcrossAllProcessDeaths(t *testing.T) {
 					}
 				}
 				// Rejoin always re-fences/restarts the parked process under a real operation ID.
-				backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c, Start: func(context.Context, cluster.RejoinPlan) error { return startNode("n1", true) }})
+				backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c, Start: func(context.Context, rivulet.RejoinPlan) error { return startNode("n1", true) }})
 				if err != nil {
 					t.Fatal(err)
 				}
-				rc := cluster.RejoinController{Store: writer, Backend: backend, Fencer: cluster.FenceFunc(func(context.Context, string, uint64) error { return kill("n1") })}
-				if op, err := rc.Begin(ctx, "cold-rejoin", "a", "n1"); err != nil || op.Stage != cluster.RejoinDone {
+				rc := rivulet.RejoinController{Store: writer, Backend: backend, Fencer: rivulet.FenceFunc(func(context.Context, string, uint64) error { return kill("n1") })}
+				if op, err := rc.Begin(ctx, "cold-rejoin", "a", "n1"); err != nil || op.Stage != rivulet.RejoinDone {
 					t.Fatal(op, err)
 				}
 				for _, r := range requests {
@@ -383,7 +383,7 @@ func TestColdSwitchRecoveryAcrossAllProcessDeaths(t *testing.T) {
 					t.Fatal("original replication contract", record, err)
 				}
 				// Repeating the original switch request must never fence the new primary.
-				m, err := framework.NewManager(framework.ManagerOptions{Store: writer, Ownership: cluster.NewMemoryOwnership(), Transport: co.Transport})
+				m, err := framework.NewManager(framework.ManagerOptions{Store: writer, Ownership: rivulet.NewMemoryOwnership(), Transport: co.Transport})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1,5 +1,5 @@
 // Package platform supplies a local process supervisor and an authenticated
-// remote adapter for cluster.Fencer and the manager's idempotent Start hook.
+// remote adapter for rivulet.Fencer and the manager's idempotent Start hook.
 package platform
 
 import (
@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"dbplan/cluster"
+	"dbplan/rivulet"
 )
 
 // Spec is declared by the operator, never supplied in an HTTP request. The child
@@ -31,7 +31,7 @@ type Spec struct {
 type Options struct {
 	Directory, Token string
 	Targets          []Spec
-	Verify           func(context.Context, cluster.ManagementToken) error
+	Verify           func(context.Context, rivulet.ManagementToken) error
 }
 type Status struct {
 	Node, Instance, State string
@@ -63,7 +63,7 @@ func New(ctx context.Context, o Options) (*Agent, error) {
 	if err := os.MkdirAll(o.Directory, 0700); err != nil {
 		return nil, err
 	}
-	release, err := (cluster.FileOwnership{Path: filepath.Join(o.Directory, "agent.lock")}).Acquire(ctx)
+	release, err := (rivulet.FileOwnership{Path: filepath.Join(o.Directory, "agent.lock")}).Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func New(ctx context.Context, o Options) (*Agent, error) {
 		// 不根据持久 PID 杀进程，避免 PID 复用误杀。旧代理死亡会关闭生命管道；
 		// 必须取得子进程持有的实例锁，才能证明旧实例已退出并接管此目标。
 		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-		unlock, e := (cluster.FileOwnership{Path: s.LockPath}).Acquire(probe)
+		unlock, e := (rivulet.FileOwnership{Path: s.LockPath}).Acquire(probe)
 		cancel()
 		if e != nil {
 			return nil, fmt.Errorf("old instance has not stopped: %w", e)
@@ -139,10 +139,10 @@ func (a *Agent) save(t *target) error {
 	return dir.Sync()
 }
 func (a *Agent) authorize(ctx context.Context, t *target) error {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return err
 	}
-	token := cluster.Token(ctx)
+	token := rivulet.Token(ctx)
 	if a.options.Verify != nil {
 		if err := a.options.Verify(ctx, token); err != nil {
 			return err
@@ -224,8 +224,8 @@ func (a *Agent) Start(ctx context.Context, node string) (Status, error) {
 	cmd.Stdout = log
 	cmd.Stderr = log
 	cmd.Env = append(os.Environ(), "DBPLAN_INSTANCE="+t.status.Instance)
-	if err = cluster.CheckOwnership(ctx); err == nil && a.options.Verify != nil {
-		err = a.options.Verify(ctx, cluster.Token(ctx))
+	if err = rivulet.CheckOwnership(ctx); err == nil && a.options.Verify != nil {
+		err = a.options.Verify(ctx, rivulet.Token(ctx))
 	}
 	if err == nil {
 		err = cmd.Start()
@@ -342,14 +342,14 @@ func (a *Agent) Handler() http.Handler {
 			return
 		}
 		ctx := req.Context()
-		var token cluster.ManagementToken
+		var token rivulet.ManagementToken
 		if raw := req.Header.Get("X-DBPlan-Management"); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &token); err != nil {
 				http.Error(w, "invalid token", 403)
 				return
 			}
 		}
-		ctx = cluster.WithManagementToken(ctx, token, nil)
+		ctx = rivulet.WithManagementToken(ctx, token, nil)
 		var out Status
 		var err error
 		switch req.URL.Path {

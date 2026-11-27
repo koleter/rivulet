@@ -1,7 +1,7 @@
 package framework
 
-import "dbplan/cluster"
+import "dbplan/rivulet"
 
 // ClusterTarget exposes the replica's shared cluster role/status contract.
-// Custom services can provide their own cluster.Target as before.
-func ClusterTarget(n Replica) cluster.Target { return n }
+// Custom services can provide their own rivulet.Target as before.
+func ClusterTarget(n Replica) rivulet.Target { return n }

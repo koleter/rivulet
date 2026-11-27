@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	r "dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/transport"
+	r "dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 
@@ -134,12 +134,31 @@ func TestLargeCheckpointStreamsOverHTTPAndRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	server, err := transport.Start(transport.ServerOptions{Address: "127.0.0.1:0", Shards: map[string]transport.Replica{"g": f}})
+	// Align this large-archive fixture's HTTP deadlines with its existing
+	// end-to-end budget. Canonical validation and durable installation can take
+	// longer than the transport's ordinary 30s RPC deadline under the race detector.
+	deadline, _ := ctx.Deadline()
+	server, err := transport.Start(transport.ServerOptions{Address: "127.0.0.1:0", Shards: map[string]transport.Replica{"g": f}, Middleware: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			control := http.NewResponseController(w)
+			if err := control.SetReadDeadline(deadline); err != nil {
+				t.Errorf("set archive read deadline: %v", err)
+				http.Error(w, "deadline unavailable", 500)
+				return
+			}
+			if err := control.SetWriteDeadline(deadline); err != nil {
+				t.Errorf("set archive write deadline: %v", err)
+				http.Error(w, "deadline unavailable", 500)
+				return
+			}
+			next.ServeHTTP(w, request)
+		})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer server.Close(context.Background())
-	peer := transport.NewClient(transport.ClientOptions{URLs: []string{server.URL()}, Shard: "g", HTTP: &http.Client{Timeout: 60 * time.Second}})
+	peer := transport.NewClient(transport.ClientOptions{URLs: []string{server.URL()}, Shard: "g", HTTP: &http.Client{Timeout: 3 * time.Minute}})
 	reader, err := pLogCheckpointReader(engine, head.Checkpoint)
 	if err != nil {
 		t.Fatal(err)

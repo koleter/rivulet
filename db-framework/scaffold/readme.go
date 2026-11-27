@@ -25,7 +25,7 @@ go run .
 
 业务通过 main.go 中的 Options 配置，项目不读取业务配置文件。默认示例使用非持久化内存；如需持久化，替换 OpenEngine；如需复制，添加节点和分片 Options。
 
-go.mod 中的本地 replace 指向生成时的源码目录，需要保留 db-framework、db-storage 和 db-cluster 三个模块，或在移动后更新相应路径。
+go.mod 中的本地 replace 指向生成时的源码目录，需要保留 db-framework、db-storage 和 rivulet 三个模块，或在移动后更新相应路径。
 `
 
 const readmeEnglish = `# %s database project
@@ -53,5 +53,5 @@ Generated entry points keep single-model behavior and key format. Catalog adds m
 
 Configure the application through Options in main.go. The project does not read application configuration files. The default example uses nonpersistent memory. Change OpenEngine for durable storage and add node/shard Options for replication.
 
-Local replace directives in go.mod point to the source directories used during generation. Keep the db-framework, db-storage, and db-cluster modules available, or update the paths after moving them.
+Local replace directives in go.mod point to the source directories used during generation. Keep the db-framework, db-storage, and rivulet modules available, or update the paths after moving them.
 `

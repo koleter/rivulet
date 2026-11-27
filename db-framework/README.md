@@ -2,7 +2,7 @@
 
 [中文](README.md) | [English](README.en.md)
 
-架构为 **2 个独立库 + 1 个数据库框架**。集群维护和主从复制已合并到 db-cluster，同一模块内按 Go 包组织。
+架构为 **2 个独立库 + 1 个数据库框架**。集群维护和主从复制已合并到 Rivulet，同一模块内按 Go 包组织。
 
 主线为 **统一多模型分布式数据库内核**：模型、查询和协议可以不同，共享事务、分片、复制和恢复。数据库项目是可组合的业务组装单元；异构事务作为连接域外资源的低优先级可选扩展，默认关闭。详见[架构决定与实施边界](docs/09-unified-multimodel-kernel.md)。
 
@@ -17,7 +17,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | [db-storage](../db-storage/README.md) | Memory/bbolt/Pebble、原子批次、本地 MVCC |
-| [db-cluster](../db-cluster/README.md) | 成员维护、受控切换、epoch，以及可选主从复制与 HTTP |
+| [Rivulet](../rivulet/README.md) | 成员维护、受控切换、epoch，以及可选主从复制与 HTTP |
 | db-framework | 数据库 API、模型、策略和事务扩展；内部执行、适配、协调及 RPC；Options 组装与生成器 |
 
 两个库互不依赖，也不依赖框架。内核通过 Options/接口注入；可选 Profile 装配层将 JSON 转为模块工厂及 Options。当前不使用 Raft。
@@ -50,7 +50,7 @@ go run ./cmd/dbplan scaffold -profile kv -out /tmp/example-kv-db -root ..
 
 Options.Topology / ClientOptions.Topology 可注入静态或持久化提供者，记录节点地址、复制组角色、epoch 和恢复阶段。启动与请求读取权威元数据，核对当前主节点和 epoch；运行数据由 StateStore 保存，不新增业务配置文件。
 
-cluster.ManagedFailover 保存切换意图；cluster.RejoinController 配合 framework.RejoinBackend 执行隔离、恢复启动、提交前缀验证、同步和激活。recovering 节点拒绝读写及普通复制确认，恢复后保留原 ACK 要求。管理阶段和激活证据持久化，可在管理/恢复节点强杀后续作。
+rivulet.ManagedFailover 保存切换意图；rivulet.RejoinController 配合 framework.RejoinBackend 执行隔离、恢复启动、提交前缀验证、同步和激活。recovering 节点拒绝读写及普通复制确认，恢复后保留原 ACK 要求。管理阶段和激活证据持久化，可在管理/恢复节点强杀后续作。
 
 [拓扑与重新加入说明](docs/08-topology-and-rejoin.md) 包含初始化和 API 示例。集群元数据由配置和本地状态文件保存，管理操作在单一管理节点串行执行。副本增减与整分片迁移通过持久 placement 阶段和发布收据完成。
 
@@ -79,13 +79,13 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 - framework/transaction：协议、参与者、资源、协调器接口及 RecoveryGate，Saga 和 Outbox/Inbox。
 - framework/scaffold：项目生成。
 
-数据库状态机、复制适配、内置协调器和 RPC 实现放在 internal，服务端/客户端/传输契约公开。集群能力导入 dbplan/cluster；可选复制导入 dbplan/cluster/replication。共享 Role/Status/StateStore，复制节点可直接交给集群控制器。
+数据库状态机、复制适配、内置协调器和 RPC 实现放在 internal，服务端/客户端/传输契约公开。集群能力导入 dbplan/rivulet；可选复制导入 dbplan/rivulet/replication。共享 Role/Status/StateStore，复制节点可直接交给集群控制器。
 
 异构事务仍按配置开启、实际使用时调用外部资源，启动不做远端能力预检。
 
 ## 迁移与范围
 
-旧 dbplan/replication 导入改为 dbplan/cluster/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
+旧 dbplan/replication 导入改为 dbplan/rivulet/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
 
 当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。默认执行层已按记录存储用户数据、版本、锁、分支及决定，支持一致快照、点读认证写入、安全版本 GC，以及流式检查点/空副本引导；已增加流式重加入、备份恢复、代理和指标；范围/谓词隔离、完整数据库协议和生产 SLA 仍未提供。见[存储化 MVCC 与快照](docs/11-stored-mvcc-and-snapshots.md)。
 

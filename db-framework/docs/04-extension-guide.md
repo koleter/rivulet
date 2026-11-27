@@ -37,7 +37,7 @@ New(Options) 保留同进程嵌入式模式；NewServer(ServerOptions{NodeID, Op
 
 客户端只提交一次可能执行的事务请求。Execute/Recover 在日志分片当前主节点运行，共享 RecoveryGate；协调日志绑定本地主副本 epoch。普通业务使用 Database，低层 Backend 仅供可信协议或停写维护。完整所有权约定见[多进程运行](07-multiprocess-runtime.md)。
 
-独立集群模块的[KV 示例](../../db-cluster/examples/kv/README.md) 仍可单独复用，不依赖框架。Options.Topology/ClientOptions.Topology 可注入静态、持久化或只读 HTTP 提供者。数据启动与客户端核对权威角色/epoch，不提供自动成员增减或多活仲裁。
+独立集群模块的[KV 示例](../../rivulet/examples/kv/README.md) 仍可单独复用，不依赖框架。Options.Topology/ClientOptions.Topology 可注入静态、持久化或只读 HTTP 提供者。数据启动与客户端核对权威角色/epoch，不提供自动成员增减或多活仲裁。
 
 FailoverController 可注入框架或直接使用 cluster 模块。业务提供实际 fencing、证据与单活 authority；切换后应保存新角色/epoch，重启传入相符 Options。节点拒绝旧身份覆盖持久状态。MemoryAuthority 仅开发测试，DurableAuthority 不具备多活仲裁能力。
 
@@ -51,9 +51,9 @@ framework.TopologyFromOptions 可生成初始元数据，StoredTopology.CompareA
 
 ## 复用到其他项目
 
-只需要复制时，引入 dbplan/cluster/replication，提供 StateMachine 和 LogStore（旧 StateStore 仍支持）；只需要集群维护时，引入 dbplan/cluster，使用 Membership 或自定义 Target。模块各有 README 和可独立运行的 examples，两种能力位于同一个模块，均不依赖 db-framework，可按包使用。
+只需要复制时，引入 dbplan/rivulet/replication，提供 StateMachine 和 LogStore（旧 StateStore 仍支持）；只需要集群维护时，引入 dbplan/rivulet，使用 Membership 或自定义 Target。模块各有 README 和可独立运行的 examples，两种能力位于同一个模块，均不依赖 db-framework，可按包使用。
 
-数据库框架内部通过 replica.New 传入状态机与按条目引擎适配器，复制节点直接满足 cluster.Target。新 LogStore 使用 v3 镜像，支持导入旧 v2；v1 仍需显式迁移。旧程序不能读取 v3，当前不支持混合版本滚动升级。
+数据库框架内部通过 replica.New 传入状态机与按条目引擎适配器，复制节点直接满足 rivulet.Target。新 LogStore 使用 v3 镜像，支持导入旧 v2；v1 仍需显式迁移。旧程序不能读取 v3，当前不支持混合版本滚动升级。
 
 ## 公开包与内部包
 

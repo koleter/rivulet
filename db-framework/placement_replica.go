@@ -6,12 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"dbplan/cluster"
-	r "dbplan/cluster/replication"
 	"dbplan/framework/internal/replica"
+	"dbplan/rivulet"
+	r "dbplan/rivulet/replication"
 )
 
-func conditionFromPolicy(p cluster.ReplicationPolicy) (r.AckPolicy, r.Condition, error) {
+func conditionFromPolicy(p rivulet.ReplicationPolicy) (r.AckPolicy, r.Condition, error) {
 	var policy r.AckPolicy
 	switch p.Kind {
 	case "count":
@@ -34,13 +34,13 @@ func conditionFromPolicy(p cluster.ReplicationPolicy) (r.AckPolicy, r.Condition,
 	}
 	return policy, condition, nil
 }
-func (rp *publishedReplica) placement(ctx context.Context, id string) (cluster.Topology, cluster.PlacementOperation, error) {
+func (rp *publishedReplica) placement(ctx context.Context, id string) (rivulet.Topology, rivulet.PlacementOperation, error) {
 	if rp.provider == nil {
-		return cluster.Topology{}, cluster.PlacementOperation{}, fmt.Errorf("placement needs authoritative topology")
+		return rivulet.Topology{}, rivulet.PlacementOperation{}, fmt.Errorf("placement needs authoritative topology")
 	}
 	topology, err := snapshotTopology(ctx, rp.provider)
 	if err != nil {
-		return topology, cluster.PlacementOperation{}, err
+		return topology, rivulet.PlacementOperation{}, err
 	}
 	key := strings.TrimPrefix(id, "placement:")
 	op, ok := topology.Placements[key]
@@ -48,7 +48,7 @@ func (rp *publishedReplica) placement(ctx context.Context, id string) (cluster.T
 		return topology, op, fmt.Errorf("placement operation missing")
 	}
 	status := rp.Replica.Status()
-	if status.Group != op.Plan.Group || !cluster.Contains(append(op.OldMembers(), op.Plan.Members()...), status.ID) {
+	if status.Group != op.Plan.Group || !rivulet.Contains(append(op.OldMembers(), op.Plan.Members()...), status.ID) {
 		return topology, op, fmt.Errorf("replica outside placement")
 	}
 	return topology, op, nil
@@ -65,7 +65,7 @@ func (rp *publishedReplica) ProtectLog(ctx context.Context, id string, epoch uin
 	if err != nil {
 		return err
 	}
-	if rp.Replica.Status().ID != op.Before.Primary || epoch != op.Before.Epoch || cluster.PlacementStageNumber(op.Stage) > cluster.PlacementStageNumber(cluster.PlacementFreezing) {
+	if rp.Replica.Status().ID != op.Before.Primary || epoch != op.Before.Epoch || rivulet.PlacementStageNumber(op.Stage) > rivulet.PlacementStageNumber(rivulet.PlacementFreezing) {
 		return fmt.Errorf("invalid retention intent")
 	}
 	target, err := rp.configurationTarget()
@@ -79,7 +79,7 @@ func (rp *publishedReplica) ReleaseLog(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if rp.Replica.Status().ID != op.Before.Primary || cluster.PlacementStageNumber(op.Stage) < cluster.PlacementStageNumber(cluster.PlacementPublished) {
+	if rp.Replica.Status().ID != op.Before.Primary || rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementPublished) {
 		return fmt.Errorf("retention release needs publication")
 	}
 	target, err := rp.configurationTarget()
@@ -93,7 +93,7 @@ func (rp *publishedReplica) FreezeConfiguration(ctx context.Context, id string, 
 	if err != nil {
 		return r.RecoveryAnchor{}, err
 	}
-	if op.Stage != cluster.PlacementFreezing || epoch != op.Before.Epoch {
+	if op.Stage != rivulet.PlacementFreezing || epoch != op.Before.Epoch {
 		return r.RecoveryAnchor{}, fmt.Errorf("configuration freeze needs freezing intent")
 	}
 	target, err := rp.configurationTarget()
@@ -114,7 +114,7 @@ func (rp *publishedReplica) ExportCommittedDelta(ctx context.Context, a r.Recove
 	if err != nil {
 		return r.Frame{}, err
 	}
-	if rp.Replica.Status().ID != op.Before.Primary || a.Epoch != op.Before.Epoch || cluster.PlacementStageNumber(op.Stage) > cluster.PlacementStageNumber(cluster.PlacementFreezing) {
+	if rp.Replica.Status().ID != op.Before.Primary || a.Epoch != op.Before.Epoch || rivulet.PlacementStageNumber(op.Stage) > rivulet.PlacementStageNumber(rivulet.PlacementFreezing) {
 		return r.Frame{}, fmt.Errorf("invalid delta source/phase")
 	}
 	target, err := rp.configurationTarget()
@@ -128,7 +128,7 @@ func (rp *publishedReplica) SyncConfiguration(ctx context.Context, id string, fr
 	if err != nil {
 		return nil, err
 	}
-	if op.Stage != cluster.PlacementFreezing || rp.Replica.Status().ID == op.Before.Primary || frame.Group != op.Plan.Group || frame.Epoch != op.Before.Epoch {
+	if op.Stage != rivulet.PlacementFreezing || rp.Replica.Status().ID == op.Before.Primary || frame.Group != op.Plan.Group || frame.Epoch != op.Before.Epoch {
 		return nil, fmt.Errorf("invalid configuration synchronization")
 	}
 	target, err := rp.configurationTarget()
@@ -137,15 +137,15 @@ func (rp *publishedReplica) SyncConfiguration(ctx context.Context, id string, fr
 	}
 	return target.SyncConfiguration(ctx, id, frame)
 }
-func (rp *publishedReplica) Configure(ctx context.Context, input cluster.ConfigurationTicket, _ *r.PrimaryOptions) error {
+func (rp *publishedReplica) Configure(ctx context.Context, input rivulet.ConfigurationTicket, _ *r.PrimaryOptions) error {
 	_, op, err := rp.placement(ctx, input.ID())
 	if err != nil {
 		return err
 	}
-	if op.Stage != cluster.PlacementCutover || input.Node != rp.Replica.Status().ID {
+	if op.Stage != rivulet.PlacementCutover || input.Node != rp.Replica.Status().ID {
 		return fmt.Errorf("configuration application needs cutover intent")
 	}
-	ticket := cluster.ConfigurationTicket{Operation: op, Node: input.Node}
+	ticket := rivulet.ConfigurationTicket{Operation: op, Node: input.Node}
 	policy, condition, err := conditionFromPolicy(op.Plan.Policy)
 	if err != nil {
 		return err
@@ -165,20 +165,20 @@ func (rp *publishedReplica) Configure(ctx context.Context, input cluster.Configu
 	}
 	return target.Configure(ctx, ticket, options)
 }
-func (rp *publishedReplica) ReleaseConfiguration(ctx context.Context, input cluster.ConfigurationTicket) error {
+func (rp *publishedReplica) ReleaseConfiguration(ctx context.Context, input rivulet.ConfigurationTicket) error {
 	topology, op, err := rp.placement(ctx, input.ID())
 	if err != nil {
 		return err
 	}
 	g := topology.Groups[op.Plan.Group]
-	if cluster.PlacementStageNumber(op.Stage) < cluster.PlacementStageNumber(cluster.PlacementPublished) || g.LastChangeID != op.Plan.ID || g.ChangeID != "" || input.Node != rp.Replica.Status().ID {
+	if rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementPublished) || g.LastChangeID != op.Plan.ID || g.ChangeID != "" || input.Node != rp.Replica.Status().ID {
 		return fmt.Errorf("configuration publication receipt missing")
 	}
 	target, err := rp.configurationTarget()
 	if err != nil {
 		return err
 	}
-	return target.ReleaseConfiguration(ctx, cluster.ConfigurationTicket{Operation: op, Node: input.Node, Published: true})
+	return target.ReleaseConfiguration(ctx, rivulet.ConfigurationTicket{Operation: op, Node: input.Node, Published: true})
 }
 func (f *Framework) replicaResolver(node string) func(string) Replica {
 	return func(shard string) Replica {
@@ -208,7 +208,7 @@ func (f *Framework) AttachLearner(ctx context.Context, group, id string) error {
 	}
 	op, ok := topology.Placements[id]
 	node := f.options.LocalNodeID
-	if !ok || op.Plan.Group != group || cluster.PlacementStageNumber(op.Stage) > cluster.PlacementStageNumber(cluster.PlacementFreezing) || !cluster.Contains(op.Plan.Members(), node) || cluster.Contains(op.OldMembers(), node) {
+	if !ok || op.Plan.Group != group || rivulet.PlacementStageNumber(op.Stage) > rivulet.PlacementStageNumber(rivulet.PlacementFreezing) || !rivulet.Contains(op.Plan.Members(), node) || rivulet.Contains(op.OldMembers(), node) {
 		return fmt.Errorf("node is not a learner in this placement")
 	}
 	if existing := f.replicas[group][node]; existing != nil {

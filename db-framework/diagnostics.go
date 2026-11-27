@@ -1,7 +1,7 @@
 package framework
 
 import (
-	"dbplan/cluster/replication"
+	"dbplan/rivulet/replication"
 	"sort"
 )
 

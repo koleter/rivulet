@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 
@@ -136,21 +136,21 @@ func TestInterleavedPrimaryReplicaTransactionsRecoveryAndFailover(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	targets := map[string]cluster.Target{}
-	var candidates []cluster.Candidate
-	sources := map[string]func(context.Context) (cluster.Status, error){}
+	targets := map[string]rivulet.Target{}
+	var candidates []rivulet.Candidate
+	sources := map[string]func(context.Context) (rivulet.Status, error){}
 	for _, id := range []string{"n1", "n2", "n3"} {
 		id := id
 		n := f.Replica("a", id)
 		targets[id] = framework.ClusterTarget(n)
 		if id != "n1" {
 			status := n.Status()
-			candidates = append(candidates, cluster.Candidate{ID: id, Committed: status.Committed, Healthy: true})
-			sources[id] = func(context.Context) (cluster.Status, error) { return framework.ClusterTarget(n).Status(), nil }
+			candidates = append(candidates, rivulet.Candidate{ID: id, Committed: status.Committed, Healthy: true})
+			sources[id] = func(context.Context) (rivulet.Status, error) { return framework.ClusterTarget(n).Status(), nil }
 		}
 	}
-	controller := cluster.ManualFenced{Fencer: cluster.FenceFunc(func(context.Context, string, uint64) error { return f.Replica("a", "n1").Close() }), Authority: &cluster.MemoryAuthority{}, Promotion: cluster.CommittedPrefix{}, Evidence: cluster.AllSurvivors{Followers: sources}}
-	promoted, err := controller.Switch(ctx, cluster.Switch{Group: "a", OldPrimary: "n1", Epoch: 1, Candidates: candidates, Targets: targets})
+	controller := rivulet.ManualFenced{Fencer: rivulet.FenceFunc(func(context.Context, string, uint64) error { return f.Replica("a", "n1").Close() }), Authority: &rivulet.MemoryAuthority{}, Promotion: rivulet.CommittedPrefix{}, Evidence: rivulet.AllSurvivors{Followers: sources}}
+	promoted, err := controller.Switch(ctx, rivulet.Switch{Group: "a", OldPrimary: "n1", Epoch: 1, Candidates: candidates, Targets: targets})
 	if err != nil || promoted == "n1" {
 		t.Fatal("failover", promoted, err)
 	}

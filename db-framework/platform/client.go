@@ -3,7 +3,7 @@ package platform
 import (
 	"bytes"
 	"context"
-	"dbplan/cluster"
+	"dbplan/rivulet"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,7 +18,7 @@ type Client struct {
 }
 
 func (c *Client) call(ctx context.Context, node, action, instance string) (Status, error) {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return Status{}, err
 	}
 	endpoint, ok := c.Nodes[node]
@@ -31,7 +31,7 @@ func (c *Client) call(ctx context.Context, node, action, instance string) (Statu
 		return Status{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+endpoint.Token)
-	if token := cluster.Token(ctx); token.Generation > 0 {
+	if token := rivulet.Token(ctx); token.Generation > 0 {
 		b, _ := json.Marshal(token)
 		req.Header.Set("X-DBPlan-Management", string(b))
 	}

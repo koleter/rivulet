@@ -5,11 +5,11 @@ import (
 	"net"
 	"net/http"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/transport"
 	"dbplan/framework/model"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 // Database is the common application boundary for embedded and remote use.
@@ -51,7 +51,7 @@ type RemoteReplica interface {
 	RecoverySnapshot(context.Context, replication.RecoveryAnchor) ([]byte, error)
 	InstallRejoin(context.Context, replication.RecoveryAnchor, string, []byte) error
 	ActivateRejoin(context.Context, string, uint64, uint64, string) error
-	ReleaseSwitch(context.Context, cluster.SwitchTicket) error
+	ReleaseSwitch(context.Context, rivulet.SwitchTicket) error
 }
 type RPCServer interface {
 	URL() string

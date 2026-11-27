@@ -7,12 +7,12 @@ import (
 	"net/url"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/replica"
 	"dbplan/framework/model"
 	"dbplan/framework/policy/routing"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 type ShardRoute struct {
@@ -37,7 +37,7 @@ type ClientOptions struct {
 	Model          model.Plugin // match the runtime's single model or static model.Catalog and codec versions
 	Router         model.Router
 	Transport      Transport
-	Topology       cluster.TopologyProvider
+	Topology       rivulet.TopologyProvider
 	ControlTimeout time.Duration
 }
 
@@ -117,7 +117,7 @@ type shardExecutor struct {
 	transport Transport
 	endpoints []Endpoint
 	shard     string
-	provider  cluster.TopologyProvider
+	provider  rivulet.TopologyProvider
 	primary   string
 	epoch     uint64
 }
@@ -351,7 +351,7 @@ func (f *Framework) journalOwner(ctx context.Context) (core.Executor, error) {
 	if err := f.running(); err != nil {
 		return nil, err
 	}
-	var expected cluster.GroupInfo
+	var expected rivulet.GroupInfo
 	if f.options.Topology != nil {
 		ctx, cancel := context.WithTimeout(ctx, controlTimeout(f.options.ControlTimeout))
 		defer cancel()

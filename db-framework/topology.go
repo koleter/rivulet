@@ -6,51 +6,51 @@ import (
 	"io"
 	"sort"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 // TopologyFromOptions creates initial runtime metadata, not a configuration file.
-func TopologyFromOptions(o Options) (cluster.Topology, error) {
-	t := cluster.Topology{Format: 1, Revision: 1, Nodes: map[string]cluster.NodeInfo{}, Groups: map[string]cluster.GroupInfo{}, Rejoins: map[string]cluster.RejoinOperation{}}
+func TopologyFromOptions(o Options) (rivulet.Topology, error) {
+	t := rivulet.Topology{Format: 1, Revision: 1, Nodes: map[string]rivulet.NodeInfo{}, Groups: map[string]rivulet.GroupInfo{}, Rejoins: map[string]rivulet.RejoinOperation{}}
 	for _, n := range o.Nodes {
-		t.Nodes[n.ID] = cluster.NodeInfo{ID: n.ID, Endpoint: n.Endpoint}
+		t.Nodes[n.ID] = rivulet.NodeInfo{ID: n.ID, Endpoint: n.Endpoint}
 	}
 	for _, s := range o.Shards {
 		if s.AckCondition == nil {
 			return t, fmt.Errorf("ACK condition required")
 		}
-		t.Groups[s.ID] = cluster.GroupInfo{ID: s.ID, Primary: s.Primary, Epoch: s.Epoch, Followers: append([]string(nil), s.Followers...), RequireDurable: s.AckCondition.NeedsDisk()}
+		t.Groups[s.ID] = rivulet.GroupInfo{ID: s.ID, Primary: s.Primary, Epoch: s.Epoch, Followers: append([]string(nil), s.Followers...), RequireDurable: s.AckCondition.NeedsDisk()}
 		g := t.Groups[s.ID]
 		switch policy := s.AckPolicy.(type) {
 		case replication.Count:
-			g.Policy = &cluster.ReplicationPolicy{Kind: "count", Count: int(policy), Condition: s.AckCondition.Name()}
+			g.Policy = &rivulet.ReplicationPolicy{Kind: "count", Count: int(policy), Condition: s.AckCondition.Name()}
 		case replication.All:
-			g.Policy = &cluster.ReplicationPolicy{Kind: "all", Condition: s.AckCondition.Name()}
+			g.Policy = &rivulet.ReplicationPolicy{Kind: "all", Condition: s.AckCondition.Name()}
 		}
 		t.Groups[s.ID] = g
 	}
-	return t, cluster.ValidateTopology(t)
+	return t, rivulet.ValidateTopology(t)
 }
-func snapshotTopology(ctx context.Context, p cluster.TopologyProvider) (cluster.Topology, error) {
+func snapshotTopology(ctx context.Context, p rivulet.TopologyProvider) (rivulet.Topology, error) {
 	t, err := p.Snapshot(ctx)
 	if err != nil {
 		return t, err
 	}
-	return t, cluster.ValidateTopology(t)
+	return t, rivulet.ValidateTopology(t)
 }
-func metadataEndpoints(ctx context.Context, p cluster.TopologyProvider, group string) ([]Endpoint, cluster.GroupInfo, error) {
+func metadataEndpoints(ctx context.Context, p rivulet.TopologyProvider, group string) ([]Endpoint, rivulet.GroupInfo, error) {
 	t, err := snapshotTopology(ctx, p)
 	if err != nil {
-		return nil, cluster.GroupInfo{}, err
+		return nil, rivulet.GroupInfo{}, err
 	}
 	g, ok := t.Groups[group]
 	if !ok {
-		return nil, cluster.GroupInfo{}, core.E(core.NotFound, "group missing from metadata")
+		return nil, rivulet.GroupInfo{}, core.E(core.NotFound, "group missing from metadata")
 	}
 	if groupTransitioning(t, g) {
-		return nil, cluster.GroupInfo{}, core.E(core.Unavailable, "group ownership transition is incomplete")
+		return nil, rivulet.GroupInfo{}, core.E(core.Unavailable, "group ownership transition is incomplete")
 	}
 	var out []Endpoint
 	for _, id := range append([]string{g.Primary}, g.Followers...) {
@@ -112,9 +112,9 @@ func (c *Client) metadataReplica(ctx context.Context, group, node string) (Remot
 }
 func (f *Framework) loadTopology(ctx context.Context) error {
 	f.rejoins = map[string]map[string]string{}
-	f.switches = map[string]map[string]cluster.SwitchTicket{}
+	f.switches = map[string]map[string]rivulet.SwitchTicket{}
 	f.pendingSwitch = map[string]bool{}
-	f.configurations = map[string]map[string]cluster.ConfigurationTicket{}
+	f.configurations = map[string]map[string]rivulet.ConfigurationTicket{}
 	if f.options.Topology == nil {
 		return nil
 	}
@@ -169,7 +169,7 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 			return err
 		}
 		f.pendingSwitch[s.ID] = g.Switch != nil
-		f.switches[s.ID] = map[string]cluster.SwitchTicket{}
+		f.switches[s.ID] = map[string]rivulet.SwitchTicket{}
 		for _, id := range append([]string{g.Primary}, g.Followers...) {
 			if g.Recovering[id] == 0 && (g.Switch != nil || (g.LastSwitch != nil && id != g.LastSwitch.OldPrimary)) {
 				ticket, e := g.Ticket(id)
@@ -187,14 +187,14 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 		s.Epoch = g.Epoch
 
 		f.rejoins[s.ID] = map[string]string{}
-		f.configurations[s.ID] = map[string]cluster.ConfigurationTicket{}
+		f.configurations[s.ID] = map[string]rivulet.ConfigurationTicket{}
 		for id := range g.Recovering {
 			if f.options.LocalNodeID != "" && id != f.options.LocalNodeID {
 				continue
 			}
 			found := ""
 			for _, op := range t.Rejoins {
-				if op.Plan.Node == id && op.Plan.Group == g.ID && op.Plan.Epoch == g.Epoch && op.Plan.Source == g.Primary && (op.Stage == cluster.RejoinFenced || op.Stage == cluster.RejoinQuarantined || op.Stage == cluster.RejoinSynced || op.Stage == cluster.RejoinActivating) {
+				if op.Plan.Node == id && op.Plan.Group == g.ID && op.Plan.Epoch == g.Epoch && op.Plan.Source == g.Primary && (op.Stage == rivulet.RejoinFenced || op.Stage == rivulet.RejoinQuarantined || op.Stage == rivulet.RejoinSynced || op.Stage == rivulet.RejoinActivating) {
 					found = op.Plan.ID
 				}
 			}
@@ -226,24 +226,24 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("placement startup receipt missing")
 			}
-			if cluster.PlacementStageNumber(op.Stage) < cluster.PlacementStageNumber(cluster.PlacementCutover) {
+			if rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementCutover) {
 				for _, node := range op.Plan.Members() {
-					if !cluster.Contains(op.OldMembers(), node) {
+					if !rivulet.Contains(op.OldMembers(), node) {
 						f.rejoins[s.ID][node] = op.Plan.OperationID()
 					}
 				}
 			} else if op.Plan.ExpectedEpoch+1 == g.Epoch {
 				members := op.Plan.Members()
-				published := cluster.PlacementStageNumber(op.Stage) >= cluster.PlacementStageNumber(cluster.PlacementPublished)
-				if op.Stage != cluster.PlacementDone {
+				published := rivulet.PlacementStageNumber(op.Stage) >= rivulet.PlacementStageNumber(rivulet.PlacementPublished)
+				if op.Stage != rivulet.PlacementDone {
 					for _, node := range op.OldMembers() {
-						if !cluster.Contains(members, node) {
+						if !rivulet.Contains(members, node) {
 							members = append(members, node)
 						}
 					}
 				}
 				for _, node := range members {
-					f.configurations[s.ID][node] = cluster.ConfigurationTicket{Operation: op, Node: node, Published: published}
+					f.configurations[s.ID][node] = rivulet.ConfigurationTicket{Operation: op, Node: node, Published: published}
 				}
 			}
 		}
@@ -252,7 +252,7 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 }
 
 type metadataPeer struct {
-	provider    cluster.TopologyProvider
+	provider    rivulet.TopologyProvider
 	transport   Transport
 	node, group string
 }
@@ -269,12 +269,12 @@ func (p metadataPeer) SyncCheckpoint(ctx context.Context, frame replication.Chec
 	}
 	return target.SyncCheckpoint(ctx, frame, reader)
 }
-func groupTransitioning(t cluster.Topology, g cluster.GroupInfo) bool {
+func groupTransitioning(t rivulet.Topology, g rivulet.GroupInfo) bool {
 	if g.Switch != nil {
 		return true
 	}
 	if g.ChangeID != "" {
-		return cluster.PlacementStageNumber(t.Placements[g.ChangeID].Stage) >= cluster.PlacementStageNumber(cluster.PlacementCutover)
+		return rivulet.PlacementStageNumber(t.Placements[g.ChangeID].Stage) >= rivulet.PlacementStageNumber(rivulet.PlacementCutover)
 	}
 	return false
 }

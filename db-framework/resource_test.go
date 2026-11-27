@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster/replication"
+	"dbplan/rivulet/replication"
 )
 
 func TestMaintenanceCheckpointAcrossAllReplicasPreservesTransactions(t *testing.T) {

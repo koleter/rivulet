@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/profile"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	mysql "github.com/go-sql-driver/mysql"
 )
 
@@ -276,7 +276,7 @@ func (l *lab) placements(ctx context.Context) error {
 		g := topology.Groups["a"]
 		// 建议断点：PlacementController.Resume 与 PlacementBackend 的各阶段。
 		// 观察 Stage 从 copying → freezing → cutover → published → done。
-		plan := cluster.PlacementPlan{ID: step.id, Group: "a", Primary: step.primary, Followers: step.followers, ExpectedEpoch: g.Epoch, Policy: *g.Policy}
+		plan := rivulet.PlacementPlan{ID: step.id, Group: "a", Primary: step.primary, Followers: step.followers, ExpectedEpoch: g.Epoch, Policy: *g.Policy}
 		op, err := l.manager.Place(ctx, plan)
 		if err != nil {
 			return fmt.Errorf("placement %s stopped at %s: %w", step.id, op.Stage, err)
@@ -299,9 +299,9 @@ func (l *lab) balance(ctx context.Context) error {
 	if err := l.checkpoint("6. 自动均衡：生成有界计划并复用同一迁移流程"); err != nil {
 		return err
 	}
-	// 可在 cluster.PlanBalance 查看评分和候选计划；规划器本身不执行 I/O。
+	// 可在 rivulet.PlanBalance 查看评分和候选计划；规划器本身不执行 I/O。
 	// 显式给 n1 两倍容量权重，便于在本例中观察到实际迁移，而非空计划。
-	ops, err := l.manager.Balance(ctx, cluster.BalanceOptions{MaxMoves: 2, Weights: map[string]float64{"n1": 2}})
+	ops, err := l.manager.Balance(ctx, rivulet.BalanceOptions{MaxMoves: 2, Weights: map[string]float64{"n1": 2}})
 	if err != nil {
 		return err
 	}

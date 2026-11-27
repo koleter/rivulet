@@ -8,7 +8,6 @@ import (
 	"sort"
 	"time"
 
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	"dbplan/framework/frontend"
 	mysqlfront "dbplan/framework/frontend/mysql"
@@ -17,6 +16,7 @@ import (
 	"dbplan/framework/query/kvsql"
 	"dbplan/framework/session"
 	kvsession "dbplan/framework/session/kv"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 

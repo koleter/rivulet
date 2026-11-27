@@ -17,11 +17,11 @@ import (
 	"syscall"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/topologyhttp"
 	"dbplan/framework"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
+	"dbplan/rivulet"
+	"dbplan/rivulet/topologyhttp"
 )
 
 // Options belongs to this example application. No module reads config files.
@@ -46,23 +46,23 @@ func pairs(input string) (map[string]string, error) {
 	}
 	return out, nil
 }
-func initial(o Options) (cluster.Topology, error) {
+func initial(o Options) (rivulet.Topology, error) {
 	peers, err := pairs(o.Peers)
 	if err != nil {
-		return cluster.Topology{}, err
+		return rivulet.Topology{}, err
 	}
 	groups, err := pairs(o.Groups)
 	if err != nil {
-		return cluster.Topology{}, err
+		return rivulet.Topology{}, err
 	}
-	t := cluster.Topology{Format: 1, Revision: 1, Nodes: map[string]cluster.NodeInfo{}, Groups: map[string]cluster.GroupInfo{}}
+	t := rivulet.Topology{Format: 1, Revision: 1, Nodes: map[string]rivulet.NodeInfo{}, Groups: map[string]rivulet.GroupInfo{}}
 	var ids []string
 	for id, endpoint := range peers {
 		u, e := url.Parse(endpoint)
 		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return t, fmt.Errorf("invalid endpoint")
 		}
-		t.Nodes[id] = cluster.NodeInfo{ID: id, Endpoint: endpoint}
+		t.Nodes[id] = rivulet.NodeInfo{ID: id, Endpoint: endpoint}
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
@@ -74,13 +74,13 @@ func initial(o Options) (cluster.Topology, error) {
 		if i == len(ids) || ids[i] != primary {
 			return t, fmt.Errorf("unknown primary")
 		}
-		g := cluster.GroupInfo{ID: id, Primary: primary, Epoch: 1, RequireDurable: o.RequireDurable}
+		g := rivulet.GroupInfo{ID: id, Primary: primary, Epoch: 1, RequireDurable: o.RequireDurable}
 		for j := 1; j <= o.Followers; j++ {
 			g.Followers = append(g.Followers, ids[(i+j)%len(ids)])
 		}
 		t.Groups[id] = g
 	}
-	return t, cluster.ValidateTopology(t)
+	return t, rivulet.ValidateTopology(t)
 }
 func platform(o Options, ctx context.Context, action, node string, epoch uint64) error {
 	if o.Platform == "" {
@@ -116,15 +116,15 @@ func run(ctx context.Context, o Options) error {
 	if err := os.MkdirAll(filepath.Dir(o.State), 0700); err != nil {
 		return err
 	}
-	file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: o.State})
+	file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: o.State})
 	if err != nil {
 		return err
 	}
-	store, err := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file, ReadOnly: o.Action == "serve" || o.Action == "status"})
+	store, err := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file, ReadOnly: o.Action == "serve" || o.Action == "status"})
 	if err != nil {
 		return err
 	}
-	owner := cluster.FileOwnership{Path: o.State + ".lock"}
+	owner := rivulet.FileOwnership{Path: o.State + ".lock"}
 	if o.Action == "init" {
 		release, err := owner.Acquire(ctx)
 		if err != nil {
@@ -142,7 +142,7 @@ func run(ctx context.Context, o Options) error {
 		if err != nil {
 			return err
 		}
-		if err = cluster.ValidateTopology(t); err != nil {
+		if err = rivulet.ValidateTopology(t); err != nil {
 			return err
 		}
 		l, err := net.Listen("tcp", o.Listen)
@@ -168,13 +168,13 @@ func run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	if err = cluster.ValidateTopology(t); err != nil {
+	if err = rivulet.ValidateTopology(t); err != nil {
 		return err
 	}
 	transport := framework.NewHTTPTransport(framework.HTTPOptions{AllowAdministration: true})
 	if o.Action == "status" {
 		type status struct {
-			Topology cluster.Topology
+			Topology rivulet.Topology
 			Replicas map[string]map[string]any
 		}
 		out := status{Topology: t, Replicas: map[string]map[string]any{}}
@@ -211,18 +211,18 @@ func run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c, Start: func(ctx context.Context, p cluster.RejoinPlan) error {
+	backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c, Start: func(ctx context.Context, p rivulet.RejoinPlan) error {
 		return platform(o, ctx, "start", p.Node, p.Epoch)
 	}})
 	if err != nil {
 		return err
 	}
-	m, err := framework.NewManager(framework.ManagerOptions{Store: store, Ownership: owner, Transport: transport, Promotion: cluster.CommittedPrefix{}, Evidence: cluster.EvidenceFunc(func(context.Context, string, uint64) (uint64, error) {
+	m, err := framework.NewManager(framework.ManagerOptions{Store: store, Ownership: owner, Transport: transport, Promotion: rivulet.CommittedPrefix{}, Evidence: rivulet.EvidenceFunc(func(context.Context, string, uint64) (uint64, error) {
 		if o.Required < 0 {
 			return 0, fmt.Errorf("switch requires explicit -required commit evidence")
 		}
 		return uint64(o.Required), nil
-	}), Fencer: cluster.FenceFunc(func(ctx context.Context, id string, epoch uint64) error { return platform(o, ctx, "fence", id, epoch) }), Start: func(ctx context.Context, id string) error { return platform(o, ctx, "start", id, 0) }, Rejoin: backend})
+	}), Fencer: rivulet.FenceFunc(func(ctx context.Context, id string, epoch uint64) error { return platform(o, ctx, "fence", id, epoch) }), Start: func(ctx context.Context, id string) error { return platform(o, ctx, "start", id, 0) }, Rejoin: backend})
 	if err != nil {
 		return err
 	}

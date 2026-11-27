@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	"dbplan/framework/platform"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 type AgentConfig struct {
@@ -75,7 +75,7 @@ func (c *Control) Manager(transfer replication.TransferOptions) (*framework.Mana
 	if err != nil {
 		return nil, err
 	}
-	rejoin, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c.Client, Transfer: transfer, Start: func(ctx context.Context, plan cluster.RejoinPlan) error {
+	rejoin, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c.Client, Transfer: transfer, Start: func(ctx context.Context, plan rivulet.RejoinPlan) error {
 		if err := p.Start(ctx, plan.Node); err != nil {
 			return err
 		}
@@ -84,13 +84,13 @@ func (c *Control) Manager(transfer replication.TransferOptions) (*framework.Mana
 	if err != nil {
 		return nil, err
 	}
-	evidence := cluster.EvidenceFunc(func(ctx context.Context, group string, epoch uint64) (uint64, error) {
+	evidence := rivulet.EvidenceFunc(func(ctx context.Context, group string, epoch uint64) (uint64, error) {
 		t, err := c.Store.Snapshot(ctx)
 		if err != nil {
 			return 0, err
 		}
 		g := t.Groups[group]
-		sources := map[string]func(context.Context) (cluster.Status, error){}
+		sources := map[string]func(context.Context) (rivulet.Status, error){}
 		for _, id := range g.Followers {
 			if g.Recovering[id] != 0 {
 				continue
@@ -100,11 +100,11 @@ func (c *Control) Manager(transfer replication.TransferOptions) (*framework.Mana
 				return 0, err
 			}
 			target := framework.RemoteTarget{Replica: n, Context: ctx, Timeout: c.managementTimeout()}
-			sources[id] = func(context.Context) (cluster.Status, error) { return target.Status(), nil }
+			sources[id] = func(context.Context) (rivulet.Status, error) { return target.Status(), nil }
 		}
-		return (cluster.AllSurvivors{Followers: sources}).Required(ctx, group, epoch)
+		return (rivulet.AllSurvivors{Followers: sources}).Required(ctx, group, epoch)
 	})
-	return framework.NewManager(framework.ManagerOptions{ControlTimeout: c.managementTimeout(), Store: c.Store, Ownership: c.Ownership, Transport: c.transport, Placement: placement, Rejoin: rejoin, Fencer: p, Start: c.startNode, Promotion: cluster.CommittedPrefix{}, Evidence: evidence, NodeHealth: c.nodeHealth})
+	return framework.NewManager(framework.ManagerOptions{ControlTimeout: c.managementTimeout(), Store: c.Store, Ownership: c.Ownership, Transport: c.transport, Placement: placement, Rejoin: rejoin, Fencer: p, Start: c.startNode, Promotion: rivulet.CommittedPrefix{}, Evidence: evidence, NodeHealth: c.nodeHealth})
 }
 func DecodeAgent(file *os.File) (AgentConfig, error) {
 	var c AgentConfig

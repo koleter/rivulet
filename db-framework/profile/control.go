@@ -10,18 +10,18 @@ import (
 	"path/filepath"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	"dbplan/framework/policy/routing"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 // Control assembles trusted administration clients independently of data-node
 // lifecycles. The SQL listener remains the business application boundary.
 type Control struct {
 	Config     Config
-	Store      cluster.TopologyStore
-	Ownership  cluster.ManagementOwnership
+	Store      rivulet.TopologyStore
+	Ownership  rivulet.ManagementOwnership
 	Client     *framework.Client
 	http       *http.Transport
 	httpClient *http.Client
@@ -49,16 +49,16 @@ func OpenControl(c Config, registry *Registry) (*Control, error) {
 		if err = os.MkdirAll(filepath.Dir(cc.TopologyPath), 0700); err != nil {
 			return nil, err
 		}
-		file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: cc.TopologyPath})
+		file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: cc.TopologyPath})
 		if err != nil {
 			return nil, err
 		}
-		store, err := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file})
+		store, err := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file})
 		if err != nil {
 			return nil, err
 		}
 		control.Store = store
-		control.Ownership = cluster.FileOwnership{Path: cc.TopologyPath + ".lock"}
+		control.Ownership = rivulet.FileOwnership{Path: cc.TopologyPath + ".lock"}
 	default:
 		return nil, fmt.Errorf("management requires topology_path; topology_url is read-only")
 	}
@@ -109,7 +109,7 @@ func (c *Control) Close() error {
 	return nil
 }
 func (c *Control) Initialize(ctx context.Context) error {
-	owned, release, err := cluster.AcquireManagement(ctx, c.Ownership)
+	owned, release, err := rivulet.AcquireManagement(ctx, c.Ownership)
 	if err != nil {
 		return err
 	}
@@ -118,9 +118,9 @@ func (c *Control) Initialize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	t := cluster.Topology{Format: 1, Revision: 1, Nodes: map[string]cluster.NodeInfo{}, Groups: map[string]cluster.GroupInfo{}, Rejoins: map[string]cluster.RejoinOperation{}}
+	t := rivulet.Topology{Format: 1, Revision: 1, Nodes: map[string]rivulet.NodeInfo{}, Groups: map[string]rivulet.GroupInfo{}, Rejoins: map[string]rivulet.RejoinOperation{}}
 	for _, n := range c.Config.Cluster.Nodes {
-		t.Nodes[n.ID] = cluster.NodeInfo{ID: n.ID, Endpoint: n.Endpoint}
+		t.Nodes[n.ID] = rivulet.NodeInfo{ID: n.ID, Endpoint: n.Endpoint}
 	}
 	for _, s := range c.Config.Cluster.Shards {
 		condition := "applied"
@@ -136,12 +136,12 @@ func (c *Control) Initialize(ctx context.Context) error {
 				s.Epoch = epoch + 1
 			}
 		}
-		t.Groups[s.ID] = cluster.GroupInfo{ID: s.ID, Primary: s.Primary, Followers: append([]string(nil), s.Followers...), Epoch: s.Epoch, RequireDurable: condition == "durable", Policy: &cluster.ReplicationPolicy{Kind: "count", Count: s.AckCount, Condition: condition}}
+		t.Groups[s.ID] = rivulet.GroupInfo{ID: s.ID, Primary: s.Primary, Followers: append([]string(nil), s.Followers...), Epoch: s.Epoch, RequireDurable: condition == "durable", Policy: &rivulet.ReplicationPolicy{Kind: "count", Count: s.AckCount, Condition: condition}}
 	}
 	return c.Store.CompareAndSwap(owned, 0, t)
 }
-func (c *Control) RegisterNode(ctx context.Context, node cluster.NodeInfo) error {
-	owned, release, err := cluster.AcquireManagement(ctx, c.Ownership)
+func (c *Control) RegisterNode(ctx context.Context, node rivulet.NodeInfo) error {
+	owned, release, err := rivulet.AcquireManagement(ctx, c.Ownership)
 	if err != nil {
 		return err
 	}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	r "dbplan/cluster/replication"
+	r "dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 

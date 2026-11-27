@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster"
+	"dbplan/rivulet"
 )
 
 // The helper honors the same lifetime-lock and lifeline contract as dbplan serve.
@@ -17,7 +17,7 @@ func TestAgentChild(t *testing.T) {
 		return
 	}
 	lock := os.Getenv("DBPLAN_AGENT_LOCK")
-	release, err := (cluster.FileOwnership{Path: lock}).Acquire(context.Background())
+	release, err := (rivulet.FileOwnership{Path: lock}).Acquire(context.Background())
 	if err != nil {
 		os.Exit(2)
 	}
@@ -38,7 +38,7 @@ func TestAgentFencesExactProcessAndRejectsStaleGeneration(t *testing.T) {
 	lock := filepath.Join(dir, "node.lock")
 	t.Setenv("DBPLAN_AGENT_CHILD", "1")
 	t.Setenv("DBPLAN_AGENT_LOCK", lock)
-	agent, err := New(ctx, Options{Directory: dir, Token: "test-agent-token-1234", Targets: []Spec{{ID: "n1", Executable: exe, Directory: dir, LockPath: lock, Args: []string{"-test.run=^TestAgentChild$"}}}, Verify: func(ctx context.Context, token cluster.ManagementToken) error {
+	agent, err := New(ctx, Options{Directory: dir, Token: "test-agent-token-1234", Targets: []Spec{{ID: "n1", Executable: exe, Directory: dir, LockPath: lock, Args: []string{"-test.run=^TestAgentChild$"}}}, Verify: func(ctx context.Context, token rivulet.ManagementToken) error {
 		if token.Domain != "test" || token.Generation < 1 {
 			return context.Canceled
 		}
@@ -51,7 +51,7 @@ func TestAgentFencesExactProcessAndRejectsStaleGeneration(t *testing.T) {
 	server := httptest.NewServer(agent.Handler())
 	defer server.Close()
 	client := &Client{Nodes: map[string]Endpoint{"n1": {URL: server.URL, Token: "test-agent-token-1234"}}}
-	owned := cluster.WithManagementToken(ctx, cluster.ManagementToken{Domain: "test", Generation: 2, Session: 1}, nil)
+	owned := rivulet.WithManagementToken(ctx, rivulet.ManagementToken{Domain: "test", Generation: 2, Session: 1}, nil)
 	if err = client.Start(owned, "n1"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestAgentFencesExactProcessAndRejectsStaleGeneration(t *testing.T) {
 	if _, err = client.Stop(owned, "n1", first.Instance); err == nil {
 		t.Fatal("stale stop killed successor")
 	}
-	stale := cluster.WithManagementToken(ctx, cluster.ManagementToken{Domain: "test", Generation: 1, Session: 1}, nil)
+	stale := rivulet.WithManagementToken(ctx, rivulet.ManagementToken{Domain: "test", Generation: 1, Session: 1}, nil)
 	if err = client.Fence(stale, "n1", 1); err == nil {
 		t.Fatal("stale generation accepted")
 	}

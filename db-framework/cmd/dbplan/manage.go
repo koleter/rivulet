@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	"dbplan/framework/profile"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 func loadConfig(path string) (profile.Config, error) {
@@ -91,7 +91,7 @@ func manage(command string, args []string) error {
 		if *node == "" {
 			return fmt.Errorf("-node required")
 		}
-		owned, release, e := cluster.AcquireManagement(ctx, control.Ownership)
+		owned, release, e := rivulet.AcquireManagement(ctx, control.Ownership)
 		if e != nil {
 			return e
 		}
@@ -109,7 +109,7 @@ func manage(command string, args []string) error {
 		if *id == "" {
 			return fmt.Errorf("-id required")
 		}
-		owned, release, e := cluster.AcquireManagement(ctx, control.Ownership)
+		owned, release, e := rivulet.AcquireManagement(ctx, control.Ownership)
 		if e != nil {
 			return e
 		}
@@ -150,7 +150,7 @@ func manage(command string, args []string) error {
 			if *followers != "" {
 				members = strings.Split(*followers, ",")
 			}
-			result, err = manager.Place(ctx, cluster.PlacementPlan{ID: *id, Group: *group, Primary: *primary, Followers: members, ExpectedEpoch: observed, Policy: policy, AllowWeaken: *weaken})
+			result, err = manager.Place(ctx, rivulet.PlacementPlan{ID: *id, Group: *group, Primary: *primary, Followers: members, ExpectedEpoch: observed, Policy: policy, AllowWeaken: *weaken})
 		case "resume-placement":
 			result, err = manager.ResumePlacement(ctx, *id)
 		case "balance":
@@ -159,7 +159,7 @@ func manage(command string, args []string) error {
 			}
 			for {
 				attempt, finish := context.WithTimeout(root, *timeout)
-				result, err = manager.Balance(attempt, cluster.BalanceOptions{MaxMoves: *moves})
+				result, err = manager.Balance(attempt, rivulet.BalanceOptions{MaxMoves: *moves})
 				finish()
 				if err != nil || *interval == 0 {
 					break

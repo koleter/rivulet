@@ -7,12 +7,12 @@ import (
 	"path/filepath"
 	"time"
 
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 

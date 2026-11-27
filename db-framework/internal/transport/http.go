@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 type ClientOptions struct {
@@ -39,7 +39,7 @@ func (c *Client) request(ctx context.Context, base, method, path string, input, 
 	return request(ctx, c.options.HTTP, base, method, "/v1/shards/"+url.PathEscape(c.options.Shard)+path, input, output)
 }
 func request(ctx context.Context, client *http.Client, base, method, path string, input, output any) error {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return err
 	}
 	var b []byte
@@ -55,7 +55,7 @@ func request(ctx context.Context, client *http.Client, base, method, path string
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token := cluster.Token(ctx); token.Generation > 0 {
+	if token := rivulet.Token(ctx); token.Generation > 0 {
 		b, _ := json.Marshal(token)
 		req.Header.Set("X-DBPlan-Management", string(b))
 	}
@@ -148,7 +148,7 @@ type Replica interface {
 	RecoverySnapshot(context.Context, replication.RecoveryAnchor) ([]byte, error)
 	InstallRejoin(context.Context, replication.RecoveryAnchor, string, []byte) error
 	ActivateRejoin(context.Context, string, uint64, uint64, string) error
-	ReleaseSwitch(context.Context, cluster.SwitchTicket) error
+	ReleaseSwitch(context.Context, rivulet.SwitchTicket) error
 }
 type ServerOptions struct {
 	Address             string
@@ -294,7 +294,7 @@ func Start(o ServerOptions) (*Server, error) {
 			}
 			write(w, 200, struct{}{})
 		case "POST switch-release":
-			var ticket cluster.SwitchTicket
+			var ticket rivulet.SwitchTicket
 			if err := decode(w, r, &ticket); err != nil {
 				fail(err)
 				return

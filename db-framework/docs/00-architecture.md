@@ -1,6 +1,6 @@
 # 架构总览
 
-根目录保留三个 Go 模块：db-storage、db-cluster、db-framework。具体数据库项目后续按需创建，并各有自己的 go.mod。
+根目录保留三个 Go 模块：db-storage、rivulet、db-framework。具体数据库项目后续按需创建，并各有自己的 go.mod。
 
 已确定以统一多模型数据库内核为主线。多个模型、索引、查询和协议共享原生事务、分片、复制与恢复；不同模型可以逐步选择专用引擎。域外数据库事务保留为低优先级可选扩展，默认关闭。独立 Go 项目表示源码与组装边界，组合到同一内核时不分别建立事务决定。详见[架构决定及实施边界](09-unified-multimodel-kernel.md)。
 
@@ -10,7 +10,7 @@
 db-plan/
 ├── db-storage/                   # 独立存储模块
 │   └── mvcc/                     # 本地隔离实现
-├── db-cluster/                   # 独立集群模块
+├── rivulet/                   # 独立集群模块
 │   ├── membership.go             # 成员生命周期
 │   ├── controller.go             # 受控切换
 │   ├── topology.go、rejoin.go     # 元数据、切换意图和重加入阶段
@@ -32,7 +32,7 @@ db-plan/
     ├── options.go                # 业务组装入口
     ├── framework.go              # 嵌入式/单节点运行时
     ├── runtime.go、client.go      # 公开服务端/客户端/传输契约与路由
-    ├── target.go                 # 远端 cluster.Target 适配
+    ├── target.go                 # 远端 rivulet.Target 适配
     ├── topology.go、rejoin.go     # 分片投影、恢复启动与数据证明
     ├── startup.go、manager.go     # 启动策略与单活管理组装
     ├── cluster_adapter.go        # 兼容的 Target 公开入口
@@ -40,7 +40,7 @@ db-plan/
     └── docs/、workspace/          # 文档与三模块联调
 ```
 
-集群维护和数据复制仍是不同职责，使用同一模块、版本和发布周期。只使用集群根包不会启动数据复制。复制 Node 直接满足 cluster.Target，不再需要状态/角色转换。
+集群维护和数据复制仍是不同职责，使用同一模块、版本和发布周期。只使用集群根包不会启动数据复制。复制 Node 直接满足 rivulet.Target，不再需要状态/角色转换。
 
 ## 调用与职责
 
@@ -50,20 +50,20 @@ flowchart TB
   M --> API[框架公开模型 / 策略 / 原生事务接口]
   API --> F[db-framework 运行时与内部协调]
   F --> S[db-storage]
-  F --> C[db-cluster 成员维护与受控切换]
-  F --> R[db-cluster/replication 可选主从复制]
+  F --> C[rivulet 成员维护与受控切换]
+  F --> R[rivulet/replication 可选主从复制]
   R -. 共享角色和目标接口 .-> C
 ```
 
-图表达职责连接。Go 包依赖为：框架依赖 storage/cluster；cluster 的复制子包依赖根包的公共契约，根包不导入复制子包。存储库和集群库互不依赖，也不反向依赖框架。
+图表达职责连接。Go 包依赖为：框架依赖 storage/rivulet；rivulet 的复制子包依赖根包的公共契约，根包不导入复制子包。存储库和集群库互不依赖，也不反向依赖框架。
 
 ## 边界
 
 | 部分 | 责任 |
 | --- | --- |
 | db-storage | 字节存储、原子 batch、本地 MVCC，不认识框架命令 |
-| db-cluster 根包 | 成员、观察、角色、epoch、提交证据、受控切换 |
-| db-cluster/replication | 业务字节和状态机复制、确认、快照与恢复 |
+| rivulet 根包 | 成员、观察、角色、epoch、提交证据、受控切换 |
+| rivulet/replication | 业务字节和状态机复制、确认、快照与恢复 |
 | 框架公开包 | Options、模型目录与计划、策略、原生事务及可选资源扩展 |
 | 框架 internal | 数据库状态机、适配器、协调器和专用 RPC |
 | 具体数据库项目 | 模型、查询/网络协议与业务组装，可注册进统一内核或单独运行 |
@@ -76,7 +76,7 @@ New 保留嵌入式多节点；NewServer 每进程仅创建本节点资源；New
 
 ## 拓扑与副本生命周期
 
-通用拓扑与管理阶段属于 db-cluster；数据库分片与模型路由留在 db-framework。Options.Topology/ClientOptions.Topology 可注入静态或持久化提供者，Meta CAS 预留切换 epoch，恢复节点以 recovering 角色启动。真实隔离、前缀证明、同步和授权激活完成后恢复原 ACK，详见[拓扑与重新加入](08-topology-and-rejoin.md)。管理状态单活写入，不是共识协议。
+通用拓扑与管理阶段属于 rivulet；数据库分片与模型路由留在 db-framework。Options.Topology/ClientOptions.Topology 可注入静态或持久化提供者，Meta CAS 预留切换 epoch，恢复节点以 recovering 角色启动。真实隔离、前缀证明、同步和授权激活完成后恢复原 ACK，详见[拓扑与重新加入](08-topology-and-rejoin.md)。管理状态单活写入，不是共识协议。
 
 ## 两条运行路径
 
@@ -98,8 +98,10 @@ model.Catalog 是本轮新增的原生模型组合入口，直接满足 model.Pl
 
 | 旧位置 | 当前位置 |
 | --- | --- |
-| dbplan/replication | dbplan/cluster/replication |
-| dbplan/replication/httptransport | dbplan/cluster/replication/httptransport |
+| db-cluster 目录 | rivulet 目录 |
+| dbplan/cluster | dbplan/rivulet |
+| dbplan/replication | dbplan/rivulet/replication |
+| dbplan/replication/httptransport | dbplan/rivulet/replication/httptransport |
 | db-contracts | db-framework/api |
 | db-model | db-framework/model |
 | db-routing、db-placement | db-framework/policy 对应包 |

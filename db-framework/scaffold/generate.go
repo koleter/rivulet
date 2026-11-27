@@ -29,7 +29,7 @@ func Generate(o Options) error {
 		return fmt.Errorf("output exists or is inaccessible")
 	}
 	mod := fmt.Sprintf("module generated.local/%s\n\ngo 1.25.0\n\nrequire dbplan/framework v0.0.0\n", o.Profile)
-	for _, name := range []string{"db-framework", "db-storage", "db-cluster"} {
+	for _, name := range []string{"db-framework", "db-storage", "rivulet"} {
 		b, err := os.ReadFile(filepath.Join(root, name, "go.mod"))
 		if err != nil {
 			return err
@@ -54,7 +54,7 @@ var databaseModel model.Plugin=selectedModel{}
 `, o.Profile, o.Profile+" model is not implemented; add model semantics and its protocol here")
 	}
 	main := `package main
-import("context";"fmt";"os";"dbplan/framework";"dbplan/framework/model";"dbplan/cluster/replication";"dbplan/framework/policy/routing";"dbplan/storage";txn "dbplan/framework/transaction")
+import("context";"fmt";"os";"dbplan/framework";"dbplan/framework/model";"dbplan/rivulet/replication";"dbplan/framework/policy/routing";"dbplan/storage";txn "dbplan/framework/transaction")
 func options()framework.Options{
  router,_:=routing.New([]string{"default"})
  return framework.Options{Model:databaseModel,Router:router,JournalShard:"default",Transactions:txn.Options{Local:true},Nodes:[]framework.NodeOptions{{ID:"local",OpenEngine:func(string)(storage.Engine,error){return storage.NewMemory(),nil}}},Shards:[]framework.ShardOptions{{ID:"default",Primary:"local",Epoch:1,AckPolicy:replication.Count(0),AckCondition:replication.Received{}}}}

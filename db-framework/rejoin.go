@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 type RejoinBackendOptions struct {
 	Client   *Client
-	Start    func(context.Context, cluster.RejoinPlan) error // idempotent platform/application process startup
+	Start    func(context.Context, rivulet.RejoinPlan) error // idempotent platform/application process startup
 	Transfer replication.TransferOptions
 }
 type RejoinBackend struct {
@@ -34,7 +34,7 @@ func NewRejoinBackend(o RejoinBackendOptions) (*RejoinBackend, error) {
 	}
 	return &RejoinBackend{options: o, slots: make(chan struct{}, limit)}, nil
 }
-func (b *RejoinBackend) replicas(ctx context.Context, p cluster.RejoinPlan) (RemoteReplica, RemoteReplica, error) {
+func (b *RejoinBackend) replicas(ctx context.Context, p rivulet.RejoinPlan) (RemoteReplica, RemoteReplica, error) {
 	c, err := b.options.Client.Refresh(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +46,7 @@ func (b *RejoinBackend) replicas(ctx context.Context, p cluster.RejoinPlan) (Rem
 	t, err := c.Replica(p.Group, p.Node)
 	return s, t, err
 }
-func (b *RejoinBackend) Quarantine(ctx context.Context, p cluster.RejoinPlan) error {
+func (b *RejoinBackend) Quarantine(ctx context.Context, p rivulet.RejoinPlan) error {
 	if b.options.Start != nil {
 		if err := b.options.Start(ctx, p); err != nil {
 			return err
@@ -65,68 +65,68 @@ func (b *RejoinBackend) Quarantine(ctx context.Context, p cluster.RejoinPlan) er
 	}
 	return nil
 }
-func (b *RejoinBackend) Synchronize(ctx context.Context, p cluster.RejoinPlan) (cluster.RejoinEvidence, error) {
+func (b *RejoinBackend) Synchronize(ctx context.Context, p rivulet.RejoinPlan) (rivulet.RejoinEvidence, error) {
 	select {
 	case b.slots <- struct{}{}:
 		defer func() { <-b.slots }()
 	case <-ctx.Done():
-		return cluster.RejoinEvidence{}, ctx.Err()
+		return rivulet.RejoinEvidence{}, ctx.Err()
 	}
 	s, t, err := b.replicas(ctx, p)
 	if err != nil {
-		return cluster.RejoinEvidence{}, err
+		return rivulet.RejoinEvidence{}, err
 	}
 	source, err := s.Status(ctx)
 	if err != nil {
-		return cluster.RejoinEvidence{}, err
+		return rivulet.RejoinEvidence{}, err
 	}
 	if source.ID != p.Source || source.Group != p.Group || source.Epoch != p.Epoch || source.Role != replication.Primary || !source.Available || (p.RequireDurable && !source.Persistent) {
-		return cluster.RejoinEvidence{}, fmt.Errorf("source no longer satisfies recovery authority/durability")
+		return rivulet.RejoinEvidence{}, fmt.Errorf("source no longer satisfies recovery authority/durability")
 	}
 	a, err := t.RejoinAnchor(ctx)
 	if err != nil {
-		return cluster.RejoinEvidence{}, err
+		return rivulet.RejoinEvidence{}, err
 	}
 	if a.Node != p.Node || a.Group != p.Group || a.Epoch != p.Epoch || a.Operation != p.ID {
-		return cluster.RejoinEvidence{}, fmt.Errorf("unexpected target anchor")
+		return rivulet.RejoinEvidence{}, fmt.Errorf("unexpected target anchor")
 	}
 	sourceStream, streamed := s.(replication.RecoveryArchiver)
 	targetStream, targetOK := t.(replication.RecoveryArchiver)
 	if streamed && targetOK {
 		archive, reader, e := sourceStream.OpenRecoveryArchive(ctx, &a, b.options.Transfer)
 		if e != nil {
-			return cluster.RejoinEvidence{}, e
+			return rivulet.RejoinEvidence{}, e
 		}
 		defer reader.Close()
 		if archive.Source != p.Source || archive.Group != p.Group || archive.Epoch != p.Epoch {
-			return cluster.RejoinEvidence{}, fmt.Errorf("unexpected archive source")
+			return rivulet.RejoinEvidence{}, fmt.Errorf("unexpected archive source")
 		}
 		if err = targetStream.InstallRecoveryArchive(ctx, archive, reader, b.options.Transfer); err != nil {
-			return cluster.RejoinEvidence{}, err
+			return rivulet.RejoinEvidence{}, err
 		}
 	} else {
 		image, e := s.RecoverySnapshot(ctx, a)
 		if e != nil {
-			return cluster.RejoinEvidence{}, e
+			return rivulet.RejoinEvidence{}, e
 		}
 		if b.options.Transfer.MaxBytes > 0 && int64(len(image)) > b.options.Transfer.MaxBytes {
-			return cluster.RejoinEvidence{}, replication.ErrTransferBudget
+			return rivulet.RejoinEvidence{}, replication.ErrTransferBudget
 		}
 		if err = t.InstallRejoin(ctx, a, p.Source, image); err != nil {
-			return cluster.RejoinEvidence{}, err
+			return rivulet.RejoinEvidence{}, err
 		}
 	}
 	a, err = t.RejoinAnchor(ctx)
 	if err != nil {
-		return cluster.RejoinEvidence{}, err
+		return rivulet.RejoinEvidence{}, err
 	}
 	status, err := t.Status(ctx)
 	if err != nil {
-		return cluster.RejoinEvidence{}, err
+		return rivulet.RejoinEvidence{}, err
 	}
-	return cluster.RejoinEvidence{Committed: a.Committed, Digest: a.Digest, Persistent: status.Persistent}, nil
+	return rivulet.RejoinEvidence{Committed: a.Committed, Digest: a.Digest, Persistent: status.Persistent}, nil
 }
-func (b *RejoinBackend) Activate(ctx context.Context, p cluster.RejoinPlan, e cluster.RejoinEvidence) error {
+func (b *RejoinBackend) Activate(ctx context.Context, p rivulet.RejoinPlan, e rivulet.RejoinEvidence) error {
 	s, t, err := b.replicas(ctx, p)
 	if err != nil {
 		return err

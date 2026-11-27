@@ -1,7 +1,7 @@
 // Package backupformat contains wire options shared by backup coordinators and transports.
 package backupformat
 
-import "dbplan/cluster/replication"
+import "dbplan/rivulet/replication"
 
 type Options struct {
 	Transfer replication.TransferOptions `json:"transfer"`

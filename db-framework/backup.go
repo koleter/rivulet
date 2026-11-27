@@ -14,10 +14,10 @@ import (
 	"sort"
 	"time"
 
-	"dbplan/cluster"
-	r "dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/backupformat"
+	"dbplan/rivulet"
+	r "dbplan/rivulet/replication"
 )
 
 type BackupOptions = backupformat.Options
@@ -79,7 +79,7 @@ func (f *Framework) ExportBackup(ctx context.Context, o BackupOptions, output io
 	if o.MaxBytes < 0 {
 		return fmt.Errorf("invalid backup byte budget")
 	}
-	if err = cluster.CheckOwnership(ctx); err != nil {
+	if err = rivulet.CheckOwnership(ctx); err != nil {
 		return err
 	}
 	var nonce [16]byte
@@ -134,7 +134,7 @@ func (f *Framework) ExportBackup(ctx context.Context, o BackupOptions, output io
 	_, _ = hash.Write(b)
 	bytes += int64(len(b))
 	for _, group := range manifest.Groups {
-		if err = cluster.CheckOwnership(ctx); err != nil {
+		if err = rivulet.CheckOwnership(ctx); err != nil {
 			return err
 		}
 		node, err := client.backupPrimary(ctx, group)

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sync"
 
-	r "dbplan/cluster/replication"
+	r "dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 

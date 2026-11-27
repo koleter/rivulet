@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"dbplan/cluster"
+	"dbplan/rivulet"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,7 +12,7 @@ import (
 	"net/url"
 	"strings"
 
-	r "dbplan/cluster/replication"
+	r "dbplan/rivulet/replication"
 )
 
 type archiveRequest struct {
@@ -35,7 +35,7 @@ func (c *Client) archiveURL(path string) (string, error) {
 	return strings.TrimRight(c.options.URLs[0], "/") + "/v1/shards/" + url.PathEscape(c.options.Shard) + path, nil
 }
 func (c *Client) archiveRequest(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return nil, err
 	}
 	url, err := c.archiveURL(path)
@@ -47,7 +47,7 @@ func (c *Client) archiveRequest(ctx context.Context, path string, body io.Reader
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	if token := cluster.Token(ctx); token.Generation > 0 {
+	if token := rivulet.Token(ctx); token.Generation > 0 {
 		b, _ := json.Marshal(token)
 		req.Header.Set("X-DBPlan-Management", string(b))
 	}

@@ -2,8 +2,8 @@ package framework
 
 import (
 	"context"
-	"dbplan/cluster"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
 )
 
 // MaintenanceService holds a durable transaction-domain write barrier. The
@@ -15,7 +15,7 @@ type MaintenanceService interface {
 }
 
 func (f *Framework) BeginMaintenance(ctx context.Context, id string) error {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return err
 	}
 	if err := f.running(); err != nil {
@@ -37,7 +37,7 @@ func (f *Framework) BeginMaintenance(ctx context.Context, id string) error {
 	return err
 }
 func (f *Framework) EndMaintenance(ctx context.Context, id string) error {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return err
 	}
 	if err := f.running(); err != nil {

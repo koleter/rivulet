@@ -2,8 +2,8 @@ package profile
 
 import (
 	"context"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
+	"dbplan/rivulet/replication"
 )
 
 // The embedded profile has no externally accessible framework RPC listener.

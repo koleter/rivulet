@@ -2,8 +2,8 @@ package framework
 
 import (
 	"context"
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	"fmt"
 	"io"
 )
@@ -11,12 +11,12 @@ import (
 // StartupPolicy controls how durable topology transitions affect process startup.
 // Neither policy elects a primary or infers a new commit decision.
 type StartupPolicy interface {
-	Validate(cluster.GroupInfo) error
+	Validate(rivulet.GroupInfo) error
 	ParkRecovering() bool
 }
 type StrictStartup struct{}
 
-func (StrictStartup) Validate(g cluster.GroupInfo) error {
+func (StrictStartup) Validate(g rivulet.GroupInfo) error {
 	if g.Switch != nil || g.ChangeID != "" {
 		return fmt.Errorf("shard switch pending; maintenance startup required")
 	}
@@ -28,12 +28,12 @@ func (StrictStartup) ParkRecovering() bool { return false }
 // parks fenced members until a separately fenced rejoin operation exists.
 type MaintenanceStartup struct{}
 
-func (MaintenanceStartup) Validate(cluster.GroupInfo) error { return nil }
+func (MaintenanceStartup) Validate(rivulet.GroupInfo) error { return nil }
 func (MaintenanceStartup) ParkRecovering() bool             { return true }
 
 type publishedReplica struct {
 	Replica
-	provider  cluster.TopologyProvider
+	provider  rivulet.TopologyProvider
 	transport Transport
 }
 
@@ -70,7 +70,7 @@ func (r *publishedReplica) SyncCheckpoint(ctx context.Context, f replication.Che
 	return target.SyncCheckpoint(ctx, f, reader)
 }
 
-func (r *publishedReplica) ReleaseSwitch(ctx context.Context, ticket cluster.SwitchTicket) error {
+func (r *publishedReplica) ReleaseSwitch(ctx context.Context, ticket rivulet.SwitchTicket) error {
 	if r.provider == nil {
 		return fmt.Errorf("authoritative topology required to release switch")
 	}

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 func TestConfiguredClusterExpandsMovesRemovesAndRestartsWithoutChangingKeyRoute(t *testing.T) {
@@ -60,11 +60,11 @@ func TestConfiguredClusterExpandsMovesRemovesAndRestartsWithoutChangingKeyRoute(
 			t.Fatal(err)
 		}
 		g := topology.Groups["a"]
-		op, err := manager.Place(ctx, cluster.PlacementPlan{ID: fmt.Sprintf("change-%d", i), Group: "a", Primary: test.primary, Followers: test.followers, ExpectedEpoch: g.Epoch, Policy: *g.Policy})
+		op, err := manager.Place(ctx, rivulet.PlacementPlan{ID: fmt.Sprintf("change-%d", i), Group: "a", Primary: test.primary, Followers: test.followers, ExpectedEpoch: g.Epoch, Policy: *g.Policy})
 		if err != nil {
 			t.Fatalf("stage %d (%s): %+v %v", i, op.Stage, op, err)
 		}
-		if op.Stage != cluster.PlacementDone {
+		if op.Stage != rivulet.PlacementDone {
 			t.Fatal(op)
 		}
 		want(t, db, key, []byte("survives"))
@@ -89,7 +89,7 @@ func TestConfiguredClusterExpandsMovesRemovesAndRestartsWithoutChangingKeyRoute(
 }
 
 type placementReplyLoss struct {
-	cluster.PlacementBackend
+	rivulet.PlacementBackend
 	phase string
 	lost  bool
 }
@@ -101,23 +101,23 @@ func (b *placementReplyLoss) fail(phase string, err error) error {
 	}
 	return err
 }
-func (b *placementReplyLoss) Prepare(ctx context.Context, o cluster.PlacementOperation) error {
+func (b *placementReplyLoss) Prepare(ctx context.Context, o rivulet.PlacementOperation) error {
 	return b.fail("copy", b.PlacementBackend.Prepare(ctx, o))
 }
 func (b *placementReplyLoss) Quiesce(ctx context.Context, id string) error {
 	return b.fail("barrier", b.PlacementBackend.Quiesce(ctx, id))
 }
-func (b *placementReplyLoss) Freeze(ctx context.Context, o cluster.PlacementOperation) (uint64, error) {
+func (b *placementReplyLoss) Freeze(ctx context.Context, o rivulet.PlacementOperation) (uint64, error) {
 	cut, err := b.PlacementBackend.Freeze(ctx, o)
 	return cut, b.fail("freeze", err)
 }
-func (b *placementReplyLoss) Configure(ctx context.Context, o cluster.PlacementOperation) error {
+func (b *placementReplyLoss) Configure(ctx context.Context, o rivulet.PlacementOperation) error {
 	return b.fail("configure", b.PlacementBackend.Configure(ctx, o))
 }
-func (b *placementReplyLoss) Publish(ctx context.Context, o cluster.PlacementOperation) error {
+func (b *placementReplyLoss) Publish(ctx context.Context, o rivulet.PlacementOperation) error {
 	return b.fail("publish", b.PlacementBackend.Publish(ctx, o))
 }
-func (b *placementReplyLoss) Finish(ctx context.Context, o cluster.PlacementOperation) error {
+func (b *placementReplyLoss) Finish(ctx context.Context, o rivulet.PlacementOperation) error {
 	return b.fail("finish", b.PlacementBackend.Finish(ctx, o))
 }
 
@@ -163,7 +163,7 @@ func TestPlacementRestartsEveryPhaseAfterLostReply(t *testing.T) {
 			g := topology.Groups["a"]
 			// Moving to a new learner also removes the original primary. Restart every
 			// process with its old config while the durable operation is incomplete.
-			if _, err = manager.Place(ctx, cluster.PlacementPlan{ID: "resume-test", Group: "a", Primary: "n3", Followers: []string{"n2"}, ExpectedEpoch: g.Epoch, Policy: *g.Policy}); err == nil || !loss.lost {
+			if _, err = manager.Place(ctx, rivulet.PlacementPlan{ID: "resume-test", Group: "a", Primary: "n3", Followers: []string{"n2"}, ExpectedEpoch: g.Epoch, Policy: *g.Policy}); err == nil || !loss.lost {
 				t.Fatal("fault not exercised", err)
 			}
 			for _, node := range nodes {
@@ -228,7 +228,7 @@ func TestNewlyRegisteredNodePlacementSurvivesOldConfigRestart(t *testing.T) {
 	extra.Cluster.Node = "n4"
 	extra.Cluster.Address = address
 	extra.Cluster.Nodes = append(extra.Cluster.Nodes, ClusterNode{ID: "n4", Endpoint: "http://" + address})
-	if err = control.RegisterNode(ctx, cluster.NodeInfo{ID: "n4", Endpoint: "http://" + address}); err != nil {
+	if err = control.RegisterNode(ctx, rivulet.NodeInfo{ID: "n4", Endpoint: "http://" + address}); err != nil {
 		t.Fatal(err)
 	}
 	spare := start(t, extra)
@@ -244,7 +244,7 @@ func TestNewlyRegisteredNodePlacementSurvivesOldConfigRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := topology.Groups["a"]
-	if _, err = manager.Place(ctx, cluster.PlacementPlan{ID: "registered-move", Group: "a", Primary: "n4", Followers: []string{"n2"}, ExpectedEpoch: g.Epoch, Policy: *g.Policy}); err != nil {
+	if _, err = manager.Place(ctx, rivulet.PlacementPlan{ID: "registered-move", Group: "a", Primary: "n4", Followers: []string{"n2"}, ExpectedEpoch: g.Epoch, Policy: *g.Policy}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {

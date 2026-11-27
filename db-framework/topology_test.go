@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"dbplan/cluster"
 	"dbplan/framework"
+	"dbplan/rivulet"
 )
 
 func TestMetadataClientDoesNotAcceptAnOldEpochPrimary(t *testing.T) {
@@ -22,7 +22,7 @@ func TestMetadataClientDoesNotAcceptAnOldEpochPrimary(t *testing.T) {
 	g := meta.Groups["a"]
 	g.Epoch = 2
 	meta.Groups["a"] = g
-	provider, err := cluster.NewStaticTopology(meta)
+	provider, err := rivulet.NewStaticTopology(meta)
 	if err != nil {
 		t.Fatal(err)
 	}

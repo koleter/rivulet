@@ -1,0 +1,67 @@
+# Rivulet: cluster maintenance and optional replication
+
+[中文](README.md) | [English](README.en.md)
+
+Rivulet is an independent Go module for membership maintenance, controlled failover, and optional primary/replica replication. It depends only on the Go standard library, with no dependency on the database framework or storage library. All settings are supplied through Options or interfaces; no application configuration files are read.
+
+## Packages and responsibilities
+
+| Import path | Responsibility |
+| --- | --- |
+| dbplan/rivulet | Member registration, heartbeats, draining, leaving, failure observation, roles, epochs, commit evidence, and controlled failover |
+| dbplan/rivulet/replication | Optional replication with one primary and multiple replicas, state machines, ACK policies, and snapshot recovery |
+| dbplan/rivulet/replication/httptransport | Optional HTTP transport for replication |
+
+Membership maintenance and replication share one module, version, and release cycle, with separate Go packages. Using the root package alone does not start replication. A replication Node directly implements rivulet.Target; Role, Status, and StateStore are shared with the root package.
+
+## Membership and failover
+
+NewMembership provides Register, Heartbeat, Drain, Leave, Expire, and List. Session/Generation reject traffic from stale registrations. Heartbeats preserve the draining state. A timeout only marks a member Suspect; it does not grant primary authority.
+
+ManualFenced, Planned, and AutomaticFenced provide manual, planned, and automatic controlled failover. Automatic detection still requires actual fencing of the former primary, commit evidence, and exclusive control authority. MemoryAuthority / DurableAuthority both require a single active owner; a persistent epoch is not a protocol for arbitrating multiple active controllers. A Target may be a replication Node or an application service.
+
+The membership registry and authority each require a single owner. A Fencer must actually prevent writes by the former primary; changing routing or heartbeat status is insufficient.
+
+## Optional replication and shared stores
+
+The replication package accepts application bytes and a StateMachine without interpreting database commands. It supports direct/cascading topologies, Count/All/Priority acknowledgments, Received/Durable/Applied conditions, and timeout policies for waiting, returning an unknown outcome, or explicitly degrading guarantees. New memory/file LogStore implementations append individual records and catch receivers up incrementally.
+
+MemoryStore / FileStore are implemented in the root package, with convenience aliases in the replication package. Each component needs its own Store instance, storage slot, and Path to avoid overwriting another component's state. The file implementation uses checksums, fsync, atomic rename, and directory fsync; it does not provide cross-process locking.
+
+Checkpoint persists complete recovery state and collects committed logs after all configured replicas confirm application. Offline replicas block collection. Empty replicas can bootstrap from snapshots; unproven committed prefixes on nonempty replicas are never overwritten automatically.
+
+See the [replication README](replication/README.en.md) for details. The existing primary/replica implementation does not use Raft; the module consolidation introduces no Raft dependency.
+
+## Topology metadata and rejoin
+
+TopologyProvider / TopologyStore provide snapshots and revision CAS. StaticTopology uses Go values. StoredTopology reuses MemoryStore/FileStore for node addresses, group roles, epochs, SwitchIntent, and RejoinOperation. topologyhttp supplies a read-only HTTP service/client. Management writes remain with one active owner; this is not a consensus protocol.
+
+ManagedFailover atomically reserves an epoch and switch intent before changing survivor roles. Resume handles a role persisted before its reply was lost. RejoinController uses the generic RejoinBackend for actual fencing, recovery startup, synchronization, and authorized activation. Durable stages are independent of the database framework.
+
+Rejoin applies only to existing recovering members, without changing the member set or automatically reducing ACK requirements. Metadata files are runtime state, not application configuration. Multiple active writers must not share file-based management storage. See [framework integration and acceptance](../db-framework/docs/08-topology-and-rejoin.md) (Chinese) for the default backend and multiprocess recovery.
+
+ManagedFailover also supports Maintenance targets: SwitchTicket binds a single switch, Status distinguishes business availability from ControlReady, and optional SwitchRecoveryTarget releases maintenance after LastSwitch publication. Lost replies after publication can be resumed. ManagementOwnership serializes whole management operations: NewMemoryOwnership is for one process, and FileOwnership supports macOS/Linux/BSD on one host/local filesystem. Every writer must use the same lock path; process death releases the OS lock. Multi-host exclusive ownership remains application-supplied. StoredTopology CAS itself does not lock across processes. The [manager example](../db-framework/examples/manager/README.en.md) uses these interfaces.
+
+## Running independently
+
+Run from this module's directory:
+
+```sh
+go test -race ./...
+go run ./examples/workers
+go run ./examples/counter
+```
+
+The workers example demonstrates membership maintenance. The counter example runs one primary and two replicas over real TCP connections. The [multiprocess KV example](examples/kv/README.en.md) hosts multiple shards with interleaved roles in each process. Integration tests use the root controller to promote a replication Node and continue writing without the database framework.
+
+Other projects can require dbplan/rivulet v0.0.0 and add replace dbplan/rivulet => /path/to/rivulet to use this local module. A separate dependency on dbplan/replication is no longer needed. The module has not been published remotely.
+
+## Migration and scope
+
+The former `db-cluster` module is now **Rivulet**: directory `rivulet/`, root package `rivulet`, and module path `dbplan/rivulet` instead of `dbplan/cluster`. Subpackage structure is preserved. Update consumer imports and go.mod require/replace directives; configuration keys, log and snapshot formats remain unchanged.
+
+Change old dbplan/replication imports to dbplan/rivulet/replication, including the HTTP transport subpackage. The former db-replication directory and its go.mod have been removed. The new LogStore path uses v3 checkpoints and can import v2 images; the legacy Store path remains available. Older v1 data still requires explicit migration. Old binaries cannot read v3; mixed-version rolling upgrades are not guaranteed.
+
+Incremental logging, conservative checkpoint collection, and failure recovery are implemented. OpenSegmentedLog, IndexedLogStore, bounded node caches, recovery budgets, retention limits, and threshold-based Maintain checkpoints are implemented. Legacy OpenFileLog and in-memory logs still retain their full suffix. Optional StreamMachine/StreamLogStore/CheckpointPeer interfaces support raw streamed checkpoints with segmented logs; the framework supplies HTTP bootstrap. Recovery archives support raw streaming and per-transfer bandwidth throttling. Simultaneous management writers and a production SLA are not provided. See [resource control](../db-framework/docs/10-log-resource-control.md).
+
+Topology uses configuration or local state files and requires no external database. `PlacementController` and `PlanBalance` support resumable whole-group changes and bounded balancing through backend interfaces. The library remains standard-library-only. See [cluster operations and boundaries](../db-framework/docs/13-cluster-completion.md) (Chinese).

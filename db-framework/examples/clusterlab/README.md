@@ -45,13 +45,13 @@ GOWORK="$PWD/workspace/go.work" dlv debug ./examples/clusterlab -- -scenario all
 | MySQL 与会话 | `frontend/mysql/server.go`，`session/kv/session.go` → `Session.Execute` | SQL、参数、暂存写集、COMMIT |
 | 跨分片决定 | `internal/txcoord/coordinator.go` → `Coordinator.Execute` | Request.Branches、Preparing/Committed、journal |
 | 状态机与持久存储 | `internal/execution/stored.go` → `Stored.ApplyAt` | 条件 `c.Op == "prepare"` 或 `c.Op == "decide"` |
-| 主从确认 | `../db-cluster/replication/node.go` → `Node.ExecuteAtEpoch` | epoch、LSN、ACK 条件、提交位置 |
+| 主从确认 | `../rivulet/replication/node.go` → `Node.ExecuteAtEpoch` | epoch、LSN、ACK 条件、提交位置 |
 | 热挂载副本 | `placement_replica.go` → `Framework.AttachLearner` | recovering、独立日志和引擎 |
-| 搬迁状态机 | `../db-cluster/placement.go` → `PlacementController.Resume` | op.Stage、RequiredCommit、拓扑 Revision |
+| 搬迁状态机 | `../rivulet/placement.go` → `PlacementController.Resume` | op.Stage、RequiredCommit、拓扑 Revision |
 | 最终追赶与发布 | `placement_backend.go` → `Freeze` / `Configure` / `Publish` | 写屏障、摘要、角色、epoch |
-| 均衡规划 | `../db-cluster/balance.go` → `PlanBalance` | 节点权重、候选评分、有限计划 |
+| 均衡规划 | `../rivulet/balance.go` → `PlanBalance` | 节点权重、候选评分、有限计划 |
 | 备份屏障 | `backup.go` → `Framework.ExportBackup` | BarrierID、Manifest、seal |
-| 安装归档 | `../db-cluster/replication/archive.go` → `Node.RestoreArchive` | Checkpoint、Origin、RestoredArchive |
+| 安装归档 | `../rivulet/replication/archive.go` → `Node.RestoreArchive` | Checkpoint、Origin、RestoredArchive |
 
 ```mermaid
 flowchart TD

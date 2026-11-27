@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"dbplan/cluster"
-	r "dbplan/cluster/replication"
+	"dbplan/rivulet"
+	r "dbplan/rivulet/replication"
 )
 
 type PlacementBackendOptions struct {
@@ -53,7 +53,7 @@ func configurationRemote(node RemoteReplica) (r.ConfigurationReplica, error) {
 	}
 	return target, nil
 }
-func (b *PlacementBackend) source(ctx context.Context, op cluster.PlacementOperation) (RemoteReplica, r.ConfigurationReplica, error) {
+func (b *PlacementBackend) source(ctx context.Context, op rivulet.PlacementOperation) (RemoteReplica, r.ConfigurationReplica, error) {
 	source, err := b.remote(ctx, op.Plan.Group, op.Before.Primary)
 	if err != nil {
 		return nil, nil, err
@@ -61,7 +61,7 @@ func (b *PlacementBackend) source(ctx context.Context, op cluster.PlacementOpera
 	configuration, err := configurationRemote(source)
 	return source, configuration, err
 }
-func (b *PlacementBackend) attach(ctx context.Context, op cluster.PlacementOperation, node string) error {
+func (b *PlacementBackend) attach(ctx context.Context, op rivulet.PlacementOperation, node string) error {
 	t, err := snapshotTopology(ctx, b.options.Client.options.Topology)
 	if err != nil {
 		return err
@@ -92,7 +92,7 @@ func (b *PlacementBackend) attach(ctx context.Context, op cluster.PlacementOpera
 		}
 	}
 }
-func (b *PlacementBackend) Prepare(ctx context.Context, op cluster.PlacementOperation) error {
+func (b *PlacementBackend) Prepare(ctx context.Context, op rivulet.PlacementOperation) error {
 	select {
 	case b.slots <- struct{}{}:
 		defer func() { <-b.slots }()
@@ -108,7 +108,7 @@ func (b *PlacementBackend) Prepare(ctx context.Context, op cluster.PlacementOper
 	}
 	// 复制阶段保持原有主从及 ACK 集合，业务写入继续使用旧拓扑。
 	for _, node := range op.Plan.Members() {
-		if cluster.Contains(op.OldMembers(), node) {
+		if rivulet.Contains(op.OldMembers(), node) {
 			continue
 		}
 		if err = b.attach(ctx, op, node); err != nil {
@@ -145,7 +145,7 @@ func (b *PlacementBackend) Prepare(ctx context.Context, op cluster.PlacementOper
 func (b *PlacementBackend) Quiesce(ctx context.Context, id string) error {
 	return b.options.Client.BeginMaintenance(ctx, id)
 }
-func (b *PlacementBackend) Freeze(ctx context.Context, op cluster.PlacementOperation) (uint64, error) {
+func (b *PlacementBackend) Freeze(ctx context.Context, op rivulet.PlacementOperation) (uint64, error) {
 	_, source, err := b.source(ctx, op)
 	if err != nil {
 		return 0, err
@@ -196,7 +196,7 @@ func (b *PlacementBackend) Freeze(ctx context.Context, op cluster.PlacementOpera
 		}
 	}
 	for _, node := range op.OldMembers() {
-		if cluster.Contains(op.Plan.Members(), node) || node == op.Before.Primary {
+		if rivulet.Contains(op.Plan.Members(), node) || node == op.Before.Primary {
 			continue
 		}
 		target, err := b.remote(ctx, op.Plan.Group, node)
@@ -218,11 +218,11 @@ func (b *PlacementBackend) Freeze(ctx context.Context, op cluster.PlacementOpera
 	}
 	return cut.Committed, nil
 }
-func (b *PlacementBackend) Configure(ctx context.Context, op cluster.PlacementOperation) error {
+func (b *PlacementBackend) Configure(ctx context.Context, op rivulet.PlacementOperation) error {
 	// 先让旧主失去写入资格，最后配置新主；整个阶段仍由持久屏障隔离。
 	var nodes []string
 	for _, node := range append(op.OldMembers(), op.Plan.Members()...) {
-		if node != op.Plan.Primary && !cluster.Contains(nodes, node) {
+		if node != op.Plan.Primary && !rivulet.Contains(nodes, node) {
 			nodes = append(nodes, node)
 		}
 	}
@@ -236,16 +236,16 @@ func (b *PlacementBackend) Configure(ctx context.Context, op cluster.PlacementOp
 		if err != nil {
 			return err
 		}
-		if err = configuration.Configure(ctx, cluster.ConfigurationTicket{Operation: op, Node: node}, nil); err != nil {
+		if err = configuration.Configure(ctx, rivulet.ConfigurationTicket{Operation: op, Node: node}, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-func (b *PlacementBackend) Publish(ctx context.Context, op cluster.PlacementOperation) error {
+func (b *PlacementBackend) Publish(ctx context.Context, op rivulet.PlacementOperation) error {
 	var nodes []string
 	for _, node := range append(op.OldMembers(), op.Plan.Members()...) {
-		if !cluster.Contains(nodes, node) {
+		if !rivulet.Contains(nodes, node) {
 			nodes = append(nodes, node)
 		}
 	}
@@ -258,13 +258,13 @@ func (b *PlacementBackend) Publish(ctx context.Context, op cluster.PlacementOper
 		if err != nil {
 			return err
 		}
-		if err = configuration.ReleaseConfiguration(ctx, cluster.ConfigurationTicket{Operation: op, Node: node, Published: true}); err != nil {
+		if err = configuration.ReleaseConfiguration(ctx, rivulet.ConfigurationTicket{Operation: op, Node: node, Published: true}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-func (b *PlacementBackend) Finish(ctx context.Context, op cluster.PlacementOperation) error {
+func (b *PlacementBackend) Finish(ctx context.Context, op rivulet.PlacementOperation) error {
 	if err := b.options.Client.EndMaintenance(ctx, op.Plan.OperationID()); err != nil {
 		return err
 	}

@@ -2,7 +2,7 @@
 
 ## 位置与依赖
 
-增量存储契约、内存/文件实现和网络复制位于 db-cluster/replication。数据库引擎适配位于 db-framework/internal/replica/log.go，不引入新的 Go 模块。集群模块仍只依赖标准库；框架默认复用 db-storage 的 Memory/bbolt/Pebble 原子批次。
+增量存储契约、内存/文件实现和网络复制位于 rivulet/replication。数据库引擎适配位于 db-framework/internal/replica/log.go，不引入新的 Go 模块。集群模块仍只依赖标准库；框架默认复用 db-storage 的 Memory/bbolt/Pebble 原子批次。
 
 所有参数由 Options 注入，不新增业务配置文件，不引入 Raft。异构事务的启用与按需调用规则保持原样。
 

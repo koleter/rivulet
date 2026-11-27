@@ -2,13 +2,13 @@ package framework
 
 import (
 	"context"
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/model"
 	"dbplan/framework/policy/placement"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 	"io"
 	"net"
@@ -55,10 +55,10 @@ type Options struct {
 	ControlTimeout      time.Duration // metadata/administration discovery budget; zero uses 3s
 	BackupIdentity      string        // application schema/codec identity; optional for embedded callers
 	Placement           placement.Policy
-	Failover            cluster.FailoverController
+	Failover            rivulet.FailoverController
 	Transport           Transport
 	CoordinatorGate     txn.Gate
-	Topology            cluster.TopologyProvider
+	Topology            rivulet.TopologyProvider
 	Startup             StartupPolicy // nil selects StrictStartup
 }
 
@@ -79,5 +79,5 @@ type Replica interface {
 	RecoverySnapshot(context.Context, replication.RecoveryAnchor) ([]byte, error)
 	InstallRejoin(context.Context, replication.RecoveryAnchor, string, []byte) error
 	ActivateRejoin(context.Context, string, uint64, uint64, string) error
-	ReleaseSwitch(context.Context, cluster.SwitchTicket) error
+	ReleaseSwitch(context.Context, rivulet.SwitchTicket) error
 }

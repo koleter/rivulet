@@ -137,7 +137,7 @@ go build -o /tmp/dbplan ./cmd/dbplan
 
 代理持久保存随机实例身份；停止请求绑定观察到的实例，过期停止请求不能杀死后继实例。fencing 使用代理自己持有的进程句柄执行 Kill 并 Wait；不凭重启前记录的 PID 杀进程。受管节点持有实例文件锁，读取继承的生命管道；代理死亡后 EOF 使节点关闭退出。新代理取得旧节点的生命周期锁后才能接管，无法证明退出时拒绝操作。
 
-`platform.Client` 实现 `cluster.Fencer` 和 Start hook，`profile.Control.Manager` 将其与切换/重加入/placement 接好。进程必须由该代理独占管理；直接启动的其他副本不在其证明范围内。代理不可达时拒绝晋升；断电、整机隔离和失联机器的 STONITH 需替换 `Fencer` 适配器。默认提交证据使用全部可能确认的存活从节点；证据不足时拒绝切主，保留既有 ACK 要求。
+`platform.Client` 实现 `rivulet.Fencer` 和 Start hook，`profile.Control.Manager` 将其与切换/重加入/placement 接好。进程必须由该代理独占管理；直接启动的其他副本不在其证明范围内。代理不可达时拒绝晋升；断电、整机隔离和失联机器的 STONITH 需替换 `Fencer` 适配器。默认提交证据使用全部可能确认的存活从节点；证据不足时拒绝切主，保留既有 ACK 要求。
 
 ## 流式恢复和资源预算
 

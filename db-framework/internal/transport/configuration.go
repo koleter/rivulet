@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"dbplan/cluster"
-	r "dbplan/cluster/replication"
+	"dbplan/rivulet"
+	r "dbplan/rivulet/replication"
 )
 
 type configurationRequest struct {
@@ -14,7 +14,7 @@ type configurationRequest struct {
 	Epoch        uint64
 	Anchor       r.RecoveryAnchor
 	Frame        r.Frame
-	Ticket       cluster.ConfigurationTicket
+	Ticket       rivulet.ConfigurationTicket
 	Limit, Bytes int
 }
 
@@ -52,11 +52,11 @@ func (c *Client) SyncConfiguration(ctx context.Context, id string, frame r.Frame
 	err := c.configuration(ctx, "sync", configurationRequest{ID: id, Frame: frame}, &out)
 	return out, err
 }
-func (c *Client) Configure(ctx context.Context, t cluster.ConfigurationTicket, _ *r.PrimaryOptions) error {
+func (c *Client) Configure(ctx context.Context, t rivulet.ConfigurationTicket, _ *r.PrimaryOptions) error {
 	var out struct{}
 	return c.configuration(ctx, "configure", configurationRequest{Ticket: t}, &out)
 }
-func (c *Client) ReleaseConfiguration(ctx context.Context, t cluster.ConfigurationTicket) error {
+func (c *Client) ReleaseConfiguration(ctx context.Context, t rivulet.ConfigurationTicket) error {
 	var out struct{}
 	return c.configuration(ctx, "release", configurationRequest{Ticket: t}, &out)
 }

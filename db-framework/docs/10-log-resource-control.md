@@ -4,7 +4,7 @@
 
 默认 Memory/bbolt/Pebble 引擎适配器使用 v4 存储命名空间。节点启动只读取日志头和检查点，逐条校验并重放后缀；运行时复制、提交、提交前缀证明和角色切换按位置读取日志，不再同时在节点和适配器中保留完整日志后缀。
 
-db-cluster/replication 增加独立的 OpenSegmentedLog；它只依赖标准库，可由 NodeOptions.OpenLog 注入框架，也可单独用于复制库。独立库之间的依赖方向不变，不引入 Raft、业务配置文件或后台选主。
+rivulet/replication 增加独立的 OpenSegmentedLog；它只依赖标准库，可由 NodeOptions.OpenLog 注入框架，也可单独用于复制库。独立库之间的依赖方向不变，不引入 Raft、业务配置文件或后台选主。
 
 ## 使用参数
 

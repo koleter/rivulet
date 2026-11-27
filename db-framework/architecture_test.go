@@ -19,9 +19,10 @@ func TestIndependentLibraryDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"storage", "cluster"} {
+	for _, library := range []struct{ name, directory string }{{"storage", "db-storage"}, {"rivulet", "rivulet"}} {
+		name := library.name
 		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(root, "db-"+name)
+			dir := filepath.Join(root, library.directory)
 			own := "dbplan/" + name
 			module, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 			if err != nil {

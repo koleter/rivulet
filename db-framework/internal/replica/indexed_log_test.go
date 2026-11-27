@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	r "dbplan/cluster/replication"
 	core "dbplan/framework/api"
+	r "dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 

@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/replica"
 	"dbplan/framework/internal/txcoord"
@@ -19,6 +17,8 @@ import (
 	"dbplan/framework/policy/placement"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 
@@ -34,9 +34,9 @@ type Framework struct {
 	wg              sync.WaitGroup
 	started, closed bool
 	rejoins         map[string]map[string]string
-	switches        map[string]map[string]cluster.SwitchTicket
+	switches        map[string]map[string]rivulet.SwitchTicket
 	pendingSwitch   map[string]bool
-	configurations  map[string]map[string]cluster.ConfigurationTicket
+	configurations  map[string]map[string]rivulet.ConfigurationTicket
 	background      context.Context
 }
 
@@ -209,12 +209,12 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 		f.replicas[s.ID] = map[string]*replica.Node{}
 		members := append([]string{s.Primary}, s.Followers...)
 		for id := range f.rejoins[s.ID] {
-			if !cluster.Contains(members, id) {
+			if !rivulet.Contains(members, id) {
 				members = append(members, id)
 			}
 		}
 		for id := range f.configurations[s.ID] {
-			if !cluster.Contains(members, id) {
+			if !rivulet.Contains(members, id) {
 				members = append(members, id)
 			}
 		}
@@ -283,12 +283,12 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 			if rejoinID != "" {
 				role = replication.Recovering
 			}
-			var configuration *cluster.ConfigurationTicket
+			var configuration *rivulet.ConfigurationTicket
 			if value, ok := f.configurations[s.ID][id]; ok {
 				configuration = &value
 				role = value.Role()
 			}
-			var ticket *cluster.SwitchTicket
+			var ticket *rivulet.SwitchTicket
 			if v, ok := f.switches[s.ID][id]; ok {
 				ticket = &v
 				if f.pendingSwitch[s.ID] {
@@ -515,12 +515,12 @@ func (f *Framework) Replica(shard, node string) Replica {
 }
 func (f *Framework) Backend(shard string) core.Executor { return f.clients[shard] }
 func (f *Framework) NodeURL(id string) string           { return f.urls[id] }
-func (f *Framework) Failover(ctx context.Context, s cluster.Switch) (string, error) {
+func (f *Framework) Failover(ctx context.Context, s rivulet.Switch) (string, error) {
 	if f.options.Failover == nil {
 		return "", core.E(core.Unsupported, "failover controller not injected")
 	}
 	if s.Targets == nil {
-		s.Targets = map[string]cluster.Target{}
+		s.Targets = map[string]rivulet.Target{}
 		for _, shard := range f.options.Shards {
 			if shard.ID != s.Group {
 				continue

@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
-	"dbplan/cluster/topologyhttp"
 	"dbplan/framework"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
+	"dbplan/rivulet/topologyhttp"
 )
 
 func rejoinClientOptions(dir string, addresses map[string]string, metadataURL string) framework.ClientOptions {
@@ -67,7 +67,7 @@ func TestRejoinDataProcessHelper(t *testing.T) {
 }
 
 type rejoinPauseBackend struct {
-	cluster.RejoinBackend
+	rivulet.RejoinBackend
 	stop string
 }
 
@@ -79,21 +79,21 @@ func (b rejoinPauseBackend) pause(stage string) {
 		}
 	}
 }
-func (b rejoinPauseBackend) Quarantine(ctx context.Context, p cluster.RejoinPlan) error {
+func (b rejoinPauseBackend) Quarantine(ctx context.Context, p rivulet.RejoinPlan) error {
 	err := b.RejoinBackend.Quarantine(ctx, p)
 	if err == nil {
 		b.pause("quarantine")
 	}
 	return err
 }
-func (b rejoinPauseBackend) Synchronize(ctx context.Context, p cluster.RejoinPlan) (cluster.RejoinEvidence, error) {
+func (b rejoinPauseBackend) Synchronize(ctx context.Context, p rivulet.RejoinPlan) (rivulet.RejoinEvidence, error) {
 	e, err := b.RejoinBackend.Synchronize(ctx, p)
 	if err == nil {
 		b.pause("sync")
 	}
 	return e, err
 }
-func (b rejoinPauseBackend) Activate(ctx context.Context, p cluster.RejoinPlan, e cluster.RejoinEvidence) error {
+func (b rejoinPauseBackend) Activate(ctx context.Context, p rivulet.RejoinPlan, e rivulet.RejoinEvidence) error {
 	err := b.RejoinBackend.Activate(ctx, p, e)
 	if err == nil {
 		b.pause("activate")
@@ -108,11 +108,11 @@ func TestRejoinManagerProcessHelper(t *testing.T) {
 	if err := json.Unmarshal([]byte(os.Getenv("DBPLAN_REJOIN_ADDRESSES")), &addresses); err != nil {
 		t.Fatal(err)
 	}
-	file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: os.Getenv("DBPLAN_REJOIN_STATE")})
+	file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: os.Getenv("DBPLAN_REJOIN_STATE")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file})
+	store, err := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestRejoinManagerProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platform := func(ctx context.Context, action string, p cluster.RejoinPlan) error {
+	platform := func(ctx context.Context, action string, p rivulet.RejoinPlan) error {
 		req, err := http.NewRequestWithContext(ctx, "POST", os.Getenv("DBPLAN_REJOIN_PLATFORM")+"/"+action+"?node="+p.Node, nil)
 		if err != nil {
 			return err
@@ -135,17 +135,17 @@ func TestRejoinManagerProcessHelper(t *testing.T) {
 		}
 		return nil
 	}
-	backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c, Start: func(ctx context.Context, p cluster.RejoinPlan) error { return platform(ctx, "start", p) }})
+	backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{Client: c, Start: func(ctx context.Context, p rivulet.RejoinPlan) error { return platform(ctx, "start", p) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller := cluster.RejoinController{Store: store, Backend: rejoinPauseBackend{RejoinBackend: backend, stop: os.Getenv("DBPLAN_REJOIN_STOP")}, Fencer: cluster.FenceFunc(func(ctx context.Context, node string, epoch uint64) error {
-		return platform(ctx, "fence", cluster.RejoinPlan{Node: node, OldEpoch: epoch})
+	controller := rivulet.RejoinController{Store: store, Backend: rejoinPauseBackend{RejoinBackend: backend, stop: os.Getenv("DBPLAN_REJOIN_STOP")}, Fencer: rivulet.FenceFunc(func(ctx context.Context, node string, epoch uint64) error {
+		return platform(ctx, "fence", rivulet.RejoinPlan{Node: node, OldEpoch: epoch})
 	})}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	op, err := controller.Begin(ctx, "join-n1-a", "a", "n1")
-	if err != nil || op.Stage != cluster.RejoinDone {
+	if err != nil || op.Stage != rivulet.RejoinDone {
 		t.Fatal(op, err)
 	}
 	fmt.Println("DONE")
@@ -175,11 +175,11 @@ func TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProcessKill(t *testi
 			}()
 			encoded, _ := json.Marshal(addresses)
 			path := filepath.Join(dir, "topology.state")
-			file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: path})
+			file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: path})
 			if err != nil {
 				t.Fatal(err)
 			}
-			writer, _ := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file})
+			writer, _ := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file})
 			initial, err := framework.TopologyFromOptions(nodeRuntimeOptions(dir, "n1", addresses, 1))
 			if err != nil {
 				t.Fatal(err)
@@ -187,7 +187,7 @@ func TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProcessKill(t *testi
 			if err = writer.CompareAndSwap(ctx, 0, initial); err != nil {
 				t.Fatal(err)
 			}
-			reader, _ := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file, ReadOnly: true})
+			reader, _ := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file, ReadOnly: true})
 			mux := http.NewServeMux()
 			mux.Handle("/topology", topologyhttp.NewHandler(reader))
 			platform := httptest.NewServer(mux)
@@ -288,7 +288,7 @@ func TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProcessKill(t *testi
 					t.Fatal(err)
 				}
 			}
-			targets := map[string]cluster.Target{}
+			targets := map[string]rivulet.Target{}
 			for _, id := range []string{"n1", "n2"} {
 				peer, err := c.Replica("a", id)
 				if err != nil {
@@ -304,8 +304,8 @@ func TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProcessKill(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			controller := cluster.ManagedFailover{Store: writer, Fencer: cluster.FenceFunc(func(context.Context, string, uint64) error { mu.Lock(); defer mu.Unlock(); return killLocked("n1") }), Promotion: cluster.CommittedPrefix{}, Evidence: cluster.AllSurvivors{Followers: map[string]func(context.Context) (cluster.Status, error){"n2": survivor.Status}}}
-			if primary, err := controller.Switch(ctx, cluster.Switch{Group: "a", OldPrimary: "n1", Epoch: 1, Candidates: []cluster.Candidate{{ID: "n2", Committed: status.Committed, Healthy: true}}, Targets: targets}); err != nil || primary != "n2" {
+			controller := rivulet.ManagedFailover{Store: writer, Fencer: rivulet.FenceFunc(func(context.Context, string, uint64) error { mu.Lock(); defer mu.Unlock(); return killLocked("n1") }), Promotion: rivulet.CommittedPrefix{}, Evidence: rivulet.AllSurvivors{Followers: map[string]func(context.Context) (rivulet.Status, error){"n2": survivor.Status}}}
+			if primary, err := controller.Switch(ctx, rivulet.Switch{Group: "a", OldPrimary: "n1", Epoch: 1, Candidates: []rivulet.Candidate{{ID: "n2", Committed: status.Committed, Healthy: true}}, Targets: targets}); err != nil || primary != "n2" {
 				t.Fatal("managed switch", primary, err)
 			}
 			short, stop := context.WithTimeout(ctx, 150*time.Millisecond)
@@ -347,7 +347,7 @@ func TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProcessKill(t *testi
 				t.Fatal(err)
 			}
 			op := view.Rejoins["join-n1-a"]
-			if op.Stage == cluster.RejoinDone || view.Groups["a"].Recovering["n1"] != 1 {
+			if op.Stage == rivulet.RejoinDone || view.Groups["a"].Recovering["n1"] != 1 {
 				t.Fatal("lost interrupted management stage", op)
 			}
 			returning, err := c.Replica("a", "n1")
@@ -396,7 +396,7 @@ func TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProcessKill(t *testi
 				t.Fatal(err)
 			}
 			view, err = reader.Snapshot(ctx)
-			if err != nil || view.Rejoins["join-n1-a"].Stage != cluster.RejoinDone || len(view.Groups["a"].Recovering) != 0 || view.Groups["a"].Epoch != 2 {
+			if err != nil || view.Rejoins["join-n1-a"].Stage != rivulet.RejoinDone || len(view.Groups["a"].Recovering) != 0 || view.Groups["a"].Epoch != 2 {
 				t.Fatal("rejoin publication", view, err)
 			}
 			locked, err := returning.Read(ctx, core.Command{Op: "get", Key: "held-a"}, 0)

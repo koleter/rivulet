@@ -2,9 +2,9 @@
 
 ## 模块边界
 
-db-cluster 保存通用 NodeInfo、GroupInfo、Topology、切换意图和 RejoinOperation；提供 TopologyProvider/TopologyStore、StaticTopology、StoredTopology、ManagedFailover 和 RejoinController。topologyhttp 子包只发布只读元数据，没有远端写入接口。
+rivulet 保存通用 NodeInfo、GroupInfo、Topology、切换意图和 RejoinOperation；提供 TopologyProvider/TopologyStore、StaticTopology、StoredTopology、ManagedFailover 和 RejoinController。topologyhttp 子包只发布只读元数据，没有远端写入接口。
 
-db-cluster/replication 提供 recovering 角色、已提交前缀锚点、恢复快照、安装和激活，以及内存/文件日志。独立 HTTP 传输通过 ServerOptions.AllowRejoin 显式开启恢复 RPC。
+rivulet/replication 提供 recovering 角色、已提交前缀锚点、恢复快照、安装和激活，以及内存/文件日志。独立 HTTP 传输通过 ServerOptions.AllowRejoin 显式开启恢复 RPC。
 
 db-framework 将通用复制组投影到已配置的数据库分片；Namespace/模型键的路由仍由业务 Router 决定。框架提供 RejoinBackend、启动隔离、元数据感知的客户端与 Peer，不增加 Go 模块。
 
@@ -28,9 +28,9 @@ TopologyStore 只有一个活动写入所有者；CAS 以 revision 防止同一�
 先在 Go 中组装 framework.Options，填入明确的节点 Endpoint、Primary、Followers、Epoch 和确认条件，再初始化一次运行元数据：
 
 ```go
-file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: "/data/control/topology.state"})
+file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: "/data/control/topology.state"})
 if err != nil { return err }
-store, err := cluster.NewStoredTopology(cluster.TopologyOptions{Store: file})
+store, err := rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file})
 if err != nil { return err }
 current, err := store.Snapshot(ctx)
 if err != nil { return err }
@@ -96,7 +96,7 @@ backend, err := framework.NewRejoinBackend(framework.RejoinBackendOptions{
     Start: startRecoveringProcess, // 由业务/平台幂等实现
 })
 if err != nil { return err }
-controller := cluster.RejoinController{
+controller := rivulet.RejoinController{
     Store: store, Fencer: realFencer, Backend: backend,
 }
 op, err := controller.Begin(ctx, "rejoin-n1-a", "a", "n1")
@@ -146,10 +146,10 @@ serverOptions.Startup = framework.MaintenanceStartup{}
 serverOptions.Topology = provider
 manager, err := framework.NewManager(framework.ManagerOptions{
     Store: store,
-    Ownership: cluster.FileOwnership{Path: "/var/lib/business/control.lock"},
+    Ownership: rivulet.FileOwnership{Path: "/var/lib/business/control.lock"},
     Transport: transport,
     Fencer: businessFencer,
-    Promotion: cluster.CommittedPrefix{},
+    Promotion: rivulet.CommittedPrefix{},
     Evidence: businessCommitEvidence,
     Rejoin: rejoinBackend,
     Start: startSurvivingNode,

@@ -2,7 +2,7 @@
 
 [中文](README.md) | [English](README.en.md)
 
-The architecture consists of **two independent libraries and one database framework**. Cluster maintenance and primary/replica replication share db-cluster, organized as separate Go packages within one module.
+The architecture consists of **two independent libraries and one database framework**. Cluster maintenance and primary/replica replication share Rivulet, organized as separate Go packages within one module.
 
 The main direction is a **unified multi-model distributed database kernel**. Models, queries, and protocols share transactions, shards, replication, and recovery. Database projects are composable application assemblies. Heterogeneous transactions remain a low-priority optional bridge to outside resources and are disabled by default. See the [architecture decision and implementation boundaries](docs/09-unified-multimodel-kernel.md) (Chinese).
 
@@ -17,7 +17,7 @@ Configurable clusters now include resumable membership changes, whole-shard relo
 | Module | Responsibility |
 | --- | --- |
 | [db-storage](../db-storage/README.en.md) | Memory/bbolt/Pebble, atomic batches, and local MVCC |
-| [db-cluster](../db-cluster/README.en.md) | Membership maintenance, controlled failover, epochs, and optional primary/replica replication with HTTP transport |
+| [Rivulet](../rivulet/README.en.md) | Membership maintenance, controlled failover, epochs, and optional primary/replica replication with HTTP transport |
 | db-framework | Database APIs, models, policies, and transaction extensions; internal execution, adaptation, coordination, and RPC; assembly through Options and project generation |
 
 The two libraries depend on neither each other nor the framework. The kernel accepts Options and interfaces; the optional profile layer translates JSON into registered factories and Options. The framework currently does not use Raft.
@@ -50,7 +50,7 @@ Generated projects use application-owned Options and include both README.md (Chi
 
 Inject static or persistent providers through Options.Topology / ClientOptions.Topology. Metadata records node addresses, group roles, epochs, and recovery stages. Startup and requests consult authoritative metadata and check the assigned primary/epoch. StateStore persists runtime data; no application configuration files are added.
 
-cluster.ManagedFailover saves switch intent. cluster.RejoinController and framework.RejoinBackend perform fencing, recovery startup, committed-prefix validation, synchronization, and activation. A recovering replica rejects reads/writes and ordinary replication acknowledgments. Original ACK requirements remain in force. Durable stages and activation evidence support resuming after management or returning-node process kills.
+rivulet.ManagedFailover saves switch intent. rivulet.RejoinController and framework.RejoinBackend perform fencing, recovery startup, committed-prefix validation, synchronization, and activation. A recovering replica rejects reads/writes and ordinary replication acknowledgments. Original ACK requirements remain in force. Durable stages and activation evidence support resuming after management or returning-node process kills.
 
 See [topology and rejoin](docs/08-topology-and-rejoin.md) (Chinese) for initialization and API examples. Topology lives in configuration and local state files; management operations run serially on one management host. Durable placement stages support replica changes and whole-shard relocation.
 
@@ -79,13 +79,13 @@ The [framework multiprocess KV example](examples/clusterkv/README.en.md) runs th
 - framework/transaction: protocol, participant, resource, and coordinator interfaces and RecoveryGate, plus Saga and Outbox/Inbox.
 - framework/scaffold: project generation.
 
-Database state machines, replication adaptation, the built-in coordinator, and RPC implementations live under internal. Server/client/transport contracts are public. Import dbplan/cluster for cluster capabilities and dbplan/cluster/replication for optional replication. They share Role/Status/StateStore; replication nodes can be passed directly to the cluster controller.
+Database state machines, replication adaptation, the built-in coordinator, and RPC implementations live under internal. Server/client/transport contracts are public. Import dbplan/rivulet for cluster capabilities and dbplan/rivulet/replication for optional replication. They share Role/Status/StateStore; replication nodes can be passed directly to the cluster controller.
 
 Heterogeneous transactions are enabled through options. External resources are called when the feature is used, without remote capability preflight at startup.
 
 ## Migration and scope
 
-Replace old dbplan/replication imports with dbplan/cluster/replication. Replication no longer has its own go.mod. Wire/snapshot images remain v3. The default engine namespace is v4, migrates v3 records in bounded pages, and still imports legacy v2 images once. Old engine readers are explicitly rejected after upgrade. Older v1 data still requires explicit migration. Old binaries cannot read the upgraded engine format; mixed-version rolling upgrades are not guaranteed.
+Replace old dbplan/replication imports with dbplan/rivulet/replication. Replication no longer has its own go.mod. Wire/snapshot images remain v3. The default engine namespace is v4, migrates v3 records in bounded pages, and still imports legacy v2 images once. Old engine readers are explicitly rejected after upgrade. Older v1 data still requires explicit migration. Old binaries cannot read the upgraded engine format; mixed-version rolling upgrades are not guaranteed.
 
 Incremental logging, position-based replication, and conservative checkpoint collection are implemented. The registry and authority still require single active owners. The standalone storage MVCC reference API remains compatible. The default framework execution layer now stores records and versions incrementally, supports coordinated consistent snapshots, point-read certified writes, safe version GC, and streaming checkpoints/bootstrap. Indexed engine logs, a segmented WAL, bounded entry caches, recovery budgets, retention limits, and threshold-based safe checkpoints are implemented. Streamed fenced-rejoin, backup/restore, process supervision and metrics are available; predicate/range isolation, complete database protocols and a production SLA remain outside the implemented scope. See [stored MVCC and snapshots](docs/11-stored-mvcc-and-snapshots.md) and run `go run ./examples/snapshot`. See [log resource control](docs/10-log-resource-control.md).
 

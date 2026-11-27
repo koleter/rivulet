@@ -15,14 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
-	"dbplan/cluster/topologyhttp"
 	"dbplan/framework"
 	core "dbplan/framework/api"
 	"dbplan/framework/model"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/session"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
+	"dbplan/rivulet/topologyhttp"
 	"dbplan/storage"
 )
 
@@ -256,11 +256,11 @@ func (r *Runtime) clusterOptions(base framework.Options) (framework.Options, err
 	case c.TopologyURL != "":
 		base.Topology = topologyhttp.NewClient(topologyhttp.ClientOptions{URL: c.TopologyURL, HTTP: client})
 	case c.TopologyPath != "":
-		file, err := cluster.OpenFileStore(cluster.FileStoreOptions{Path: c.TopologyPath})
+		file, err := rivulet.OpenFileStore(rivulet.FileStoreOptions{Path: c.TopologyPath})
 		if err != nil {
 			return base, err
 		}
-		base.Topology, err = cluster.NewStoredTopology(cluster.TopologyOptions{Store: file, ReadOnly: true})
+		base.Topology, err = rivulet.NewStoredTopology(rivulet.TopologyOptions{Store: file, ReadOnly: true})
 		if err != nil {
 			return base, err
 		}
@@ -269,7 +269,7 @@ func (r *Runtime) clusterOptions(base framework.Options) (framework.Options, err
 		if err != nil {
 			return base, err
 		}
-		base.Topology, err = cluster.NewStaticTopology(topology)
+		base.Topology, err = rivulet.NewStaticTopology(topology)
 		if err != nil {
 			return base, err
 		}

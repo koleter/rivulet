@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster/replication"
 	"dbplan/framework/model"
+	"dbplan/rivulet/replication"
 )
 
 func TestRealAgentProcessSwitchRejoinAndSupervisorCrash(t *testing.T) {

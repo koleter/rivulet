@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 
@@ -279,9 +279,9 @@ func TestMultiprocessTransactionsRecoveryAndOwnership(t *testing.T) {
 				} else {
 					// The actual OS process has been killed and reaped. Promotion
 					// uses remote status/role RPC and the ordinary fencing controller.
-					targets := map[string]cluster.Target{}
-					sources := map[string]func(context.Context) (cluster.Status, error){}
-					var candidates []cluster.Candidate
+					targets := map[string]rivulet.Target{}
+					sources := map[string]func(context.Context) (rivulet.Status, error){}
+					var candidates []rivulet.Candidate
 					for _, node := range ids {
 						peer, err := client.Replica("a", node)
 						if err != nil {
@@ -293,17 +293,17 @@ func TestMultiprocessTransactionsRecoveryAndOwnership(t *testing.T) {
 							if err != nil {
 								t.Fatal(err)
 							}
-							candidates = append(candidates, cluster.Candidate{ID: node, Committed: s.Committed, Healthy: true})
+							candidates = append(candidates, rivulet.Candidate{ID: node, Committed: s.Committed, Healthy: true})
 							sources[node] = peer.Status
 						}
 					}
-					controller := cluster.ManualFenced{Fencer: cluster.FenceFunc(func(context.Context, string, uint64) error {
+					controller := rivulet.ManualFenced{Fencer: rivulet.FenceFunc(func(context.Context, string, uint64) error {
 						if killedCoordinator.ProcessState == nil {
 							return errors.New("old coordinator process not fenced")
 						}
 						return nil
-					}), Authority: &cluster.MemoryAuthority{}, Promotion: cluster.CommittedPrefix{}, Evidence: cluster.AllSurvivors{Followers: sources}}
-					if promoted, err := controller.Switch(ctx, cluster.Switch{Group: "a", OldPrimary: "n1", Epoch: 1, Candidates: candidates, Targets: targets}); err != nil || promoted == "n1" {
+					}), Authority: &rivulet.MemoryAuthority{}, Promotion: rivulet.CommittedPrefix{}, Evidence: rivulet.AllSurvivors{Followers: sources}}
+					if promoted, err := controller.Switch(ctx, rivulet.Switch{Group: "a", OldPrimary: "n1", Epoch: 1, Candidates: candidates, Targets: targets}); err != nil || promoted == "n1" {
 						t.Fatal("remote failover", promoted, err)
 					}
 				}

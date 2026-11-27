@@ -3,8 +3,8 @@ package transport
 import (
 	"bytes"
 	"context"
-	"dbplan/cluster"
 	"dbplan/framework/backupformat"
+	"dbplan/rivulet"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
+	"dbplan/rivulet/replication"
 )
 
 type Coordinator interface {
@@ -242,7 +242,7 @@ func (c *Client) ChangeRole(ctx context.Context, epoch uint64, role replication.
 }
 
 func (c *CoordinatorClient) ExportBackup(ctx context.Context, o backupformat.Options, writer io.Writer) error {
-	if err := cluster.CheckOwnership(ctx); err != nil {
+	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return err
 	}
 	b, err := json.Marshal(o)
@@ -254,7 +254,7 @@ func (c *CoordinatorClient) ExportBackup(ctx context.Context, o backupformat.Opt
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token := cluster.Token(ctx); token.Generation > 0 {
+	if token := rivulet.Token(ctx); token.Generation > 0 {
 		b, _ := json.Marshal(token)
 		req.Header.Set("X-DBPlan-Management", string(b))
 	}

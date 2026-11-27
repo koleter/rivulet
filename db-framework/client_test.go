@@ -11,13 +11,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
 	"dbplan/framework/model"
 	"dbplan/framework/model/kv"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 

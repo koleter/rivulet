@@ -14,14 +14,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
 	"dbplan/framework/frontend"
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/session"
 	txn "dbplan/framework/transaction"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 	"dbplan/storage"
 )
 
@@ -38,7 +38,7 @@ type Runtime struct {
 	ready             atomic.Bool
 	httpTransport     *http.Transport
 	rpcListener       net.Listener
-	topology          cluster.TopologyProvider
+	topology          rivulet.TopologyProvider
 	restore           *framework.Backup
 }
 
@@ -329,7 +329,7 @@ func (r *Runtime) openManifest(ctx context.Context) error {
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	release, err := (cluster.FileOwnership{Path: filepath.Join(dir, "profile.lock")}).Acquire(lockCtx)
+	release, err := (rivulet.FileOwnership{Path: filepath.Join(dir, "profile.lock")}).Acquire(lockCtx)
 	if err != nil {
 		return fmt.Errorf("profile storage ownership: %w", err)
 	}

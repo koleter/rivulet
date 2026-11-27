@@ -2,7 +2,7 @@
 
 ## 组织与依赖
 
-根目录保留 db-storage、db-cluster、db-framework 三个 Go 模块。独立库按跨项目复用边界划分；框架公开扩展包与 internal 运行组件在同一模块中按包组织。完整目录和迁移表见 [架构总览](00-architecture.md)。
+根目录保留 db-storage、rivulet、db-framework 三个 Go 模块。独立库按跨项目复用边界划分；框架公开扩展包与 internal 运行组件在同一模块中按包组织。完整目录和迁移表见 [架构总览](00-architecture.md)。
 
 统一多模型内核是主线：多个模型与协议通过同一事务、分片和恢复机制运行；数据库项目提供可组合的业务组装。异构资源桥属于默认关闭的低优先级扩展，详见[实施边界](09-unified-multimodel-kernel.md)。
 
@@ -24,12 +24,12 @@
 | 分片路由 | routing.Router | Static rendezvous、Range、Explicit |
 | 读路由 | routing.ReadPolicy | PrimaryRead、ReplicaRead、LowestLatency、SessionRead |
 | 放置 | placement.Policy | RoundRobin、Weighted、LoadAware、FailureDomain |
-| 拓扑元数据 | cluster.TopologyProvider / TopologyStore | StaticTopology；StoredTopology 复用 Memory/File Store；只读 HTTP |
-| 重新加入 | cluster.RejoinBackend | 框架恢复后端，业务注入幂等进程启动；状态机在 RejoinController |
-| 候选选择 | cluster.PromotionPolicy | CommittedPrefix、Priority |
-| 切换 | cluster.FailoverController | ManualFenced、Planned、AutomaticFenced |
-| 所有权 | cluster.Authority | MemoryAuthority、DurableAuthority，均要求单活 |
-| 检测 | cluster.FailureDetector | 可注入 Probe/次数/超时的 Heartbeat |
+| 拓扑元数据 | rivulet.TopologyProvider / TopologyStore | StaticTopology；StoredTopology 复用 Memory/File Store；只读 HTTP |
+| 重新加入 | rivulet.RejoinBackend | 框架恢复后端，业务注入幂等进程启动；状态机在 RejoinController |
+| 候选选择 | rivulet.PromotionPolicy | CommittedPrefix、Priority |
+| 切换 | rivulet.FailoverController | ManualFenced、Planned、AutomaticFenced |
+| 所有权 | rivulet.Authority | MemoryAuthority、DurableAuthority，均要求单活 |
+| 检测 | rivulet.FailureDetector | 可注入 Probe/次数/超时的 Heartbeat |
 | 提交协议 | txn.Protocol | TwoPhaseCommit、XA、TCC；共用决定机制，资源语义不同 |
 | 事务参与者 | txn.Participant / Resource | 原生分片使用 native.Participant；域外可选 txn.Adapter，无远端启动预检 |
 | 补偿与事件 | Saga / Outbox / Inbox | 持久检查点、逆序补偿、至少一次投递、接收去重 |
@@ -75,10 +75,10 @@ db-storage/mvcc 提供独立事务 API，一个 Store 独占 namespace，原子�
 
 复制包接收 []byte、StateMachine、LogStore（以及旧 StateStore 路径），内置内存/文件日志与 HTTP 子包。集群根包定义共享 Status/Role/Target/StateStore，负责成员注册、心跳、排空、离开及超时观察。它们共用一个 go.mod，不依赖数据库框架或存储模块。
 
-数据库命令解码、只读判断、execution.Machine 和引擎日志适配位于 db-framework/internal/replica。复制节点直接满足 cluster.Target；cluster_adapter.go 保留便捷入口。通用持久性由实际日志后端决定；非数据库项目可独立使用集群模块。
+数据库命令解码、只读判断、execution.Machine 和引擎日志适配位于 db-framework/internal/replica。复制节点直接满足 rivulet.Target；cluster_adapter.go 保留便捷入口。通用持久性由实际日志后端决定；非数据库项目可独立使用集群模块。
 
 ## 框架内部位置
 
 公开策略实现位于 policy/routing 和 policy/placement；模型位于 model，协议和资源扩展位于 transaction。内置状态机位于 internal/execution，数据库复制适配位于 internal/replica，2PC 实现位于 internal/txcoord，数据库 RPC 位于 internal/transport。它们不再维护独立 go.mod。
 
-db-cluster/replication 接收通用字节与状态机，直接复用集群根包的 Status/Role/Target/StateStore；框架只负责数据库命令适配。
+rivulet/replication 接收通用字节与状态机，直接复用集群根包的 Status/Role/Target/StateStore；框架只负责数据库命令适配。

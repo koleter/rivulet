@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"strings"
 
-	r "dbplan/cluster/replication"
+	r "dbplan/rivulet/replication"
 )
 
 func (c *Client) SyncCheckpoint(ctx context.Context, frame r.CheckpointFrame, reader io.Reader) ([]r.Receipt, error) {

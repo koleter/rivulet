@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 // RemoteTarget adapts administration RPC to the cluster control contract.
@@ -28,12 +28,12 @@ func (t RemoteTarget) context() (context.Context, context.CancelFunc) {
 	}
 	return context.WithTimeout(base, d)
 }
-func (t RemoteTarget) Status() cluster.Status {
+func (t RemoteTarget) Status() rivulet.Status {
 	ctx, cancel := t.context()
 	defer cancel()
 	s, err := t.Replica.Status(ctx)
 	if err != nil {
-		return cluster.Status{Available: false}
+		return rivulet.Status{Available: false}
 	}
 	return s
 }
@@ -43,6 +43,6 @@ func (t RemoteTarget) ChangeRole(epoch uint64, role replication.Role, commit uin
 	return t.Replica.ChangeRole(ctx, epoch, role, commit)
 }
 
-func (t RemoteTarget) ReleaseSwitch(ctx context.Context, ticket cluster.SwitchTicket) error {
+func (t RemoteTarget) ReleaseSwitch(ctx context.Context, ticket rivulet.SwitchTicket) error {
 	return t.Replica.ReleaseSwitch(ctx, ticket)
 }

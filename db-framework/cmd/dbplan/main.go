@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"dbplan/cluster"
+	"dbplan/rivulet"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -67,7 +67,7 @@ func run() error {
 			}
 			defer lifeline.Close()
 			go func() { _, _ = io.Copy(io.Discard, lifeline); stop() }()
-			release, err := (cluster.FileOwnership{Path: *instanceLock}).Acquire(ctx)
+			release, err := (rivulet.FileOwnership{Path: *instanceLock}).Acquire(ctx)
 			if err != nil {
 				return err
 			}

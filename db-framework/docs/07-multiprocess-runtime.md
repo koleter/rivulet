@@ -48,7 +48,7 @@ Client.Backend/Framework.Backend 是低层维护入口，原生 begin/decide/don
 
 RemoteReplica 提供显式状态、快照、checkpoint、flush 和 ChangeRole RPC。HTTPOptions.AllowAdministration 默认 false，关闭快照安装、checkpoint、flush、角色修改；复制通道自己的快照引导仍正常运行。Middleware 由业务保护整个服务。
 
-RemoteTarget 将远端句柄适配到 cluster.Target。Framework.Failover 在单节点模式下为远端成员构造此适配器。真正隔离旧主、提交证据、候选选择和唯一控制权仍由原有控制器及业务提供。启用管理 RPC 不代表已经满足隔离条件。
+RemoteTarget 将远端句柄适配到 rivulet.Target。Framework.Failover 在单节点模式下为远端成员构造此适配器。真正隔离旧主、提交证据、候选选择和唯一控制权仍由原有控制器及业务提供。启用管理 RPC 不代表已经满足隔离条件。
 
 测试先强杀并回收旧主操作系统进程，再通过远端 status/role RPC 提升候选，Client 根据新角色定位协调服务。仅修改路由或等待心跳超时不能作为等价隔离。
 

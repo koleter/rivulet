@@ -27,12 +27,12 @@ Useful breakpoints:
 | `session/kv/session.go` | Session.Execute: SQL and staged writes |
 | `internal/txcoord/coordinator.go` | Coordinator.Execute: branches and durable decisions |
 | `internal/execution/stored.go` | Stored.ApplyAt, condition `c.Op == "prepare"` |
-| `../db-cluster/replication/node.go` | Node.ExecuteAtEpoch: epoch, LSN and ACKs |
-| `../db-cluster/placement.go` | PlacementController.Resume: copying/freezing/cutover/published/done |
+| `../rivulet/replication/node.go` | Node.ExecuteAtEpoch: epoch, LSN and ACKs |
+| `../rivulet/placement.go` | PlacementController.Resume: copying/freezing/cutover/published/done |
 | `placement_backend.go` | Freeze/Configure/Publish: final prefix and publication |
-| `../db-cluster/balance.go` | PlanBalance: weights and bounded plans |
+| `../rivulet/balance.go` | PlanBalance: weights and bounded plans |
 | `backup.go` | ExportBackup: barrier, manifest and seal |
-| `../db-cluster/replication/archive.go` | RestoreArchive: new epoch and durable restore receipt |
+| `../rivulet/replication/archive.go` | RestoreArchive: new epoch and durable restore receipt |
 
 The complete scenario commits and rolls back transactions spanning three shards, adds a learner, moves a primary, removes a replica, executes a weighted balance plan, backs up to a verified artifact, restores into a second cluster, writes new data and restarts the restored primary without rewinding it.
 

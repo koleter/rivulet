@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"sort"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 // RestoreConfig is applied only to an empty replica, in a new topology epoch.
@@ -58,7 +58,7 @@ func openRestore(c Config) (*framework.Backup, error) {
 // Backup writes a private temporary file, verifies the streamed seal, syncs it,
 // and publishes without overwriting an existing artifact.
 func (c *Control) Backup(ctx context.Context, path string, o framework.BackupOptions) (framework.BackupManifest, error) {
-	owned, release, err := cluster.AcquireManagement(ctx, c.Ownership)
+	owned, release, err := rivulet.AcquireManagement(ctx, c.Ownership)
 	if err != nil {
 		return framework.BackupManifest{}, err
 	}

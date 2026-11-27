@@ -3,9 +3,9 @@ package transport
 import (
 	"context"
 
-	"dbplan/cluster"
-	"dbplan/cluster/replication"
 	core "dbplan/framework/api"
+	"dbplan/rivulet"
+	"dbplan/rivulet/replication"
 )
 
 type rejoinInstall struct {
@@ -42,6 +42,6 @@ func (c *Client) ActivateRejoin(ctx context.Context, op string, epoch, commit ui
 	return c.admin(ctx, "/rejoin-activate", rejoinActivate{op, epoch, commit, digest})
 }
 
-func (c *Client) ReleaseSwitch(ctx context.Context, t cluster.SwitchTicket) error {
+func (c *Client) ReleaseSwitch(ctx context.Context, t rivulet.SwitchTicket) error {
 	return c.admin(ctx, "/switch-release", t)
 }

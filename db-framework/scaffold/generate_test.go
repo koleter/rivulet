@@ -22,7 +22,7 @@ func TestGeneratedIndependentProjects(t *testing.T) {
 			// This consumer is outside the framework module. It must be able to
 			// implement protocols and name public return types without internal imports.
 			publicAPI := `package main
-import("context";"dbplan/cluster";"dbplan/framework";"dbplan/framework/api";"dbplan/framework/model";"dbplan/framework/model/kv";txn "dbplan/framework/transaction")
+import("context";"dbplan/rivulet";"dbplan/framework";"dbplan/framework/api";"dbplan/framework/model";"dbplan/framework/model/kv";txn "dbplan/framework/transaction")
 type customProtocol struct{}
 func(customProtocol)Name()string{return "custom"}
 func(customProtocol)Execute(ctx context.Context,c txn.Coordinator,r api.Request)(api.Record,error){return c.Execute(ctx,r)}
@@ -38,12 +38,12 @@ var _ model.NamedKeyer=(*model.Catalog)(nil)
 func catalogAPI()(*model.Catalog,error){return model.NewCatalog(model.CatalogOptions{Default:"kv",Models:[]model.Registration{{Name:"kv",Plugin:kv.Model{}}}})}
 func serverAPI(o framework.Options)(*framework.Server,error){return framework.NewServer(framework.ServerOptions{NodeID:"local",Options:o})}
 func clientAPI(o framework.ClientOptions)(*framework.Client,error){return framework.NewClient(o)}
-func metadataAPI(o framework.Options)(cluster.Topology,error){return framework.TopologyFromOptions(o)}
+func metadataAPI(o framework.Options)(rivulet.Topology,error){return framework.TopologyFromOptions(o)}
 func rejoinAPI(c *framework.Client)(*framework.RejoinBackend,error){return framework.NewRejoinBackend(framework.RejoinBackendOptions{Client:c})}
 func managerAPI(o framework.ManagerOptions)(*framework.Manager,error){return framework.NewManager(o)}
 var _ framework.StartupPolicy=framework.MaintenanceStartup{}
 var _ framework.StartupPolicy=framework.StrictStartup{}
-var _ cluster.ManagementOwnership=cluster.FileOwnership{}
+var _ rivulet.ManagementOwnership=rivulet.FileOwnership{}
 `
 			if err := os.WriteFile(filepath.Join(out, "public_api_test.go"), []byte(publicAPI), 0644); err != nil {
 				t.Fatal(err)
