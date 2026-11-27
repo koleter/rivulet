@@ -94,7 +94,7 @@ func (s *Stored) Restore(b []byte) error {
 	if err := deleteRecords(s.engine, s.scan, p, rangeEnd(p)); err != nil {
 		return err
 	}
-	t := &recordTxn{s: s, updates: map[string]storage.Update{}, meta: storedMeta{Revision: old.Revision}}
+	t := &recordTxn{s: s, updates: map[string]storage.Update{}, meta: storedMeta{Revision: old.Revision, Maintenance: old.Maintenance}}
 	flush := func() error {
 		var ops []storage.Update
 		for _, u := range t.updates {
@@ -278,6 +278,7 @@ func (s *Stored) ValidateSnapshot(b []byte) error {
 	t := &recordTxn{s: s, updates: map[string]storage.Update{}}
 	t.get("m", &t.meta)
 	i.Revision = t.meta.Revision
+	i.Maintenance = t.meta.Maintenance
 	for _, kind := range []string{"c", "l", "b", "j", "d"} {
 		after := ""
 		for {

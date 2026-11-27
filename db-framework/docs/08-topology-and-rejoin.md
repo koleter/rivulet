@@ -58,7 +58,7 @@ clientOptions.Topology = provider
 
 服务器启动前读取最新元数据，并投影 Endpoint、Primary、Followers、Epoch。存储工厂仍只由本节点的业务 Options 提供，元数据不传递可执行工厂或凭据。旧业务 Options 的角色/epoch 不会覆盖已有管理结果。
 
-客户端每个操作创建不可变拓扑视图，核对已声明的 Primary/epoch；分片 Executor 和复制 Peer 也解析最新地址。请求发出后不会因为刷新元数据而透明重做未知写入。数据模型 Router 及分片 ID 集合保持原有职责，没有实现键迁移。
+客户端每个操作创建不可变拓扑视图，核对已声明的 Primary/epoch；分片 Executor 和复制 Peer 也解析最新地址。请求发出后不会因为刷新元数据而透明重做未知写入。数据模型 Router 及分片 ID 集合保持原有职责，支持保持 shard ID 的整分片搬迁，不支持在线改变分片数量或范围拆分。
 
 未完成的 SwitchIntent 阻止普通启动和元数据感知客户端操作；管理句柄仍可查询和修改目标角色以完成续作。正在重新加入的 follower 仍保留在确认成员集合，不能通过忽略它降低 Count/All 等要求。
 
@@ -133,7 +133,7 @@ go test -race -run TestDurableTopologyRejoinResumesAcrossManagerAndReplicaProces
 
 独立库测试覆盖 CAS/只读/重启、角色回复丢失后续作、提交前缀分歧/回收后无法证明时拒绝、未提交尾部安全替换、恢复角色拒绝读写/ACK，以及激活后日志回收和重启。HTTP 恢复接口默认关闭，框架通过 AllowAdministration、独立复制 HTTP 通过 AllowRejoin 显式开启；认证/TLS 仍由业务注入。
 
-此版拓扑存储拒绝改变已有组的成员集合；在线增减副本、分片迁移、自动成员发现、范围/谓词事务隔离和多活管理控制面仍待后续实现。冷启动需要显式选择维护启动策略、保留权威拓扑和本地恢复证据，并由管理程序续作；平台负责真实隔离与进程启动。本节 fenced-rejoin 的全量快照传输仍受旧 HTTP 大小限制；普通空副本已支持流式引导。无法证明非空旧副本前缀时不自动清空数据。
+已有组成员变更现在必须通过 placement 意图和新 epoch 发布；在线副本增减、整分片搬迁及均衡见[集群模块实现](13-cluster-completion.md)。自动发现、范围/谓词隔离及同时多写者管理控制面尚未实现。冷启动需要显式选择维护启动策略、保留权威拓扑和本地恢复证据，并由管理程序续作；平台负责真实隔离与进程启动。fenced-rejoin 现优先使用带预算的原始归档流，保留旧接口兼容。无法证明非空旧副本前缀时不自动清空数据。
 
 ## 冷启动和独立管理程序
 
@@ -160,7 +160,7 @@ primary, err := manager.ResumeSwitch(ctx, "a")
 
 ResumeSwitch 只完成原意图，不重新选主或递增 epoch。所有目标角色确认后，先原子保存 LastSwitch 并清除 Switch，再逐个 ReleaseSwitch。管理 RPC 从权威提供者核对发布凭据才放行业务。若发布成功后释放前崩溃，节点重启可核对 LastSwitch 恢复；管理程序重复 resume 也可补齐释放。直接使用 replication.Node 时，调用方负责验证发布凭据。发布凭据保留到下一次切换，重新加入不会删除。
 
-Manager 每个写操作通过 ManagementOwnership 获取完整操作所有权，覆盖 fencing、状态写入和 RPC 效果。FileOwnership 是本机 OS 文件锁，macOS/Linux/BSD 支持，强杀后自动释放；所有写入者须遵守同一稳定锁路径。MemoryOwnership 仅限单进程。多机管理仍需业务实现独占所有权与隔离；本功能没有加入共识协议。
+Manager 每个写操作通过 ManagementOwnership 获取完整操作所有权，覆盖 fencing、状态写入和 RPC 效果。FileOwnership 是本机 OS 文件锁，macOS/Linux/BSD 支持，强杀后自动释放；所有写入者须遵守同一稳定锁路径。MemoryOwnership 仅限单进程。多机管理可选 controlmysql.Store 和受认证的节点代理；整机隔离仍可替换 Fencer。本功能没有加入共识协议。
 
 [可运行示例及中英文说明](../examples/manager/README.md) 包含初始化、只读元数据服务、状态、switch/resume/rejoin、平台接口和数据节点参数。所有配置由业务 Options/接口组装，运行状态和锁文件不属于配置文件。
 

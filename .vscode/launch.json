@@ -1,0 +1,75 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "集群完整流程（中文注释）",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/db-framework/examples/clusterlab",
+      "cwd": "${workspaceFolder}/db-framework",
+      "env": {
+        "GOWORK": "${workspaceFolder}/db-framework/workspace/go.work",
+        "DBPLAN_TEST_TIMEOUT": "30m"
+      },
+      "args": [
+        "-scenario",
+        "all",
+        "-keep"
+      ],
+      "showLog": false
+    },
+    {
+      "name": "只调试跨分片事务",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/db-framework/examples/clusterlab",
+      "cwd": "${workspaceFolder}/db-framework",
+      "env": {
+        "GOWORK": "${workspaceFolder}/db-framework/workspace/go.work",
+        "DBPLAN_TEST_TIMEOUT": "30m"
+      },
+      "args": [
+        "-scenario",
+        "transaction"
+      ]
+    },
+    {
+      "name": "调试迁移各阶段重启续作",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${workspaceFolder}/db-framework/profile",
+      "cwd": "${workspaceFolder}/db-framework/profile",
+      "env": {
+        "GOWORK": "${workspaceFolder}/db-framework/workspace/go.work",
+        "DBPLAN_TEST_TIMEOUT": "30m"
+      },
+      "args": [
+        "-test.run",
+        "^TestPlacementRestartsEveryPhaseAfterLostReply$",
+        "-test.timeout",
+        "30m"
+      ]
+    },
+    {
+      "name": "调试实际代理切主与重加入",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${workspaceFolder}/db-framework/profile",
+      "cwd": "${workspaceFolder}/db-framework/profile",
+      "env": {
+        "GOWORK": "${workspaceFolder}/db-framework/workspace/go.work",
+        "DBPLAN_TEST_TIMEOUT": "30m"
+      },
+      "args": [
+        "-test.run",
+        "^TestRealAgentProcessSwitchRejoinAndSupervisorCrash$",
+        "-test.timeout",
+        "30m"
+      ]
+    }
+  ]
+}

@@ -36,6 +36,8 @@ type Framework struct {
 	rejoins         map[string]map[string]string
 	switches        map[string]map[string]cluster.SwitchTicket
 	pendingSwitch   map[string]bool
+	configurations  map[string]map[string]cluster.ConfigurationTicket
+	background      context.Context
 }
 
 func New(o Options) (*Framework, error) {
@@ -205,14 +207,27 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 			return err
 		}
 		f.replicas[s.ID] = map[string]*replica.Node{}
-		for _, id := range append([]string{s.Primary}, s.Followers...) {
+		members := append([]string{s.Primary}, s.Followers...)
+		for id := range f.rejoins[s.ID] {
+			if !cluster.Contains(members, id) {
+				members = append(members, id)
+			}
+		}
+		for id := range f.configurations[s.ID] {
+			if !cluster.Contains(members, id) {
+				members = append(members, id)
+			}
+		}
+		for _, id := range members {
 			if _, local := listeners[id]; !local {
 				continue
 			}
 			var factory func(string) (storage.Engine, error)
 			var logFactory func(string) (replication.LogStore, error)
+			var boot NodeOptions
 			for _, o := range f.options.Nodes {
 				if o.ID == id {
+					boot = o
 					factory = o.OpenEngine
 					logFactory = o.OpenLog
 				}
@@ -268,6 +283,11 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 			if rejoinID != "" {
 				role = replication.Recovering
 			}
+			var configuration *cluster.ConfigurationTicket
+			if value, ok := f.configurations[s.ID][id]; ok {
+				configuration = &value
+				role = value.Role()
+			}
 			var ticket *cluster.SwitchTicket
 			if v, ok := f.switches[s.ID][id]; ok {
 				ticket = &v
@@ -275,12 +295,23 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 					role = replication.Maintenance
 				}
 			}
-			n, e := replica.New(replica.Options{SwitchRecovery: ticket, RejoinID: rejoinID, LogStore: log, BatchEntries: s.BatchEntries, BatchBytes: s.BatchBytes, CacheEntries: s.CacheEntries, CacheBytes: s.CacheBytes, Recovery: s.Recovery, CheckpointEntries: s.CheckpointEntries, MaxLogEntries: s.MaxLogEntries, ID: id, Shard: s.ID, Epoch: s.Epoch, Role: role, Engine: engine, Members: members, Downstream: peers, AckPolicy: policy, AckCondition: condition, Timeout: s.Timeout, TimeoutPolicy: s.TimeoutPolicy, Promotion: promotion})
+			n, e := replica.New(replica.Options{Configuration: configuration, SwitchRecovery: ticket, RejoinID: rejoinID, LogStore: log, BatchEntries: s.BatchEntries, BatchBytes: s.BatchBytes, CacheEntries: s.CacheEntries, CacheBytes: s.CacheBytes, Recovery: s.Recovery, CheckpointEntries: s.CheckpointEntries, MaxLogEntries: s.MaxLogEntries, ID: id, Shard: s.ID, Epoch: s.Epoch, Role: role, Engine: engine, Members: members, Downstream: peers, AckPolicy: policy, AckCondition: condition, Timeout: s.Timeout, TimeoutPolicy: s.TimeoutPolicy, Promotion: promotion})
 			if e != nil {
 				return e
 			}
 			f.replicas[s.ID][id] = n
-			byNode[id][s.ID] = &publishedReplica{Replica: n, provider: f.options.Topology}
+			if source := boot.OpenArchive; source != nil {
+				a, reader, restoreErr := source(s.ID)
+				if restoreErr != nil {
+					return restoreErr
+				}
+				restoreErr = n.RestoreArchive(ctx, a, reader, replication.TransferOptions{})
+				_ = reader.Close()
+				if restoreErr != nil {
+					return restoreErr
+				}
+			}
+			byNode[id][s.ID] = &publishedReplica{Replica: n, provider: f.options.Topology, transport: f.options.Transport}
 			if ticket != nil && !f.pendingSwitch[s.ID] {
 				if e = byNode[id][s.ID].ReleaseSwitch(ctx, *ticket); e != nil {
 					return e
@@ -294,13 +325,14 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 		f.clients[s.ID] = &shardExecutor{transport: f.options.Transport, endpoints: endpoints, shard: s.ID, provider: f.options.Topology}
 	}
 	for id, shards := range byNode {
-		server, e := f.options.Transport.Serve(RPCServerOptions{Listener: listeners[id], Replicas: shards, Coordinator: f})
+		server, e := f.options.Transport.Serve(RPCServerOptions{Listener: listeners[id], Replicas: shards, Coordinator: f, ResolveReplica: f.replicaResolver(id)})
 		if e != nil {
 			return e
 		}
 		f.servers[id] = server
 	}
 	background, cancel := context.WithCancel(ctx)
+	f.background = background
 	f.cancel = cancel
 	f.started = true
 	for _, nodes := range f.replicas {
@@ -473,6 +505,8 @@ func (f *Framework) Transaction(ctx context.Context, id string) (core.Record, er
 	return *result.Record, nil
 }
 func (f *Framework) Replica(shard, node string) Replica {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	n := f.replicas[shard][node]
 	if n == nil {
 		return nil
@@ -492,7 +526,7 @@ func (f *Framework) Failover(ctx context.Context, s cluster.Switch) (string, err
 				continue
 			}
 			for _, id := range append([]string{shard.Primary}, shard.Followers...) {
-				if n := f.replicas[s.Group][id]; n != nil {
+				if n := f.Replica(s.Group, id); n != nil {
 					s.Targets[id] = ClusterTarget(n)
 				} else {
 					s.Targets[id] = RemoteTarget{Replica: f.options.Transport.Replica(Endpoint{ID: id, URL: f.urls[id]}, s.Group)}

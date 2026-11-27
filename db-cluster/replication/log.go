@@ -18,14 +18,17 @@ var (
 
 // LogMetadata is recovery evidence, including the durable commit decision.
 type LogMetadata struct {
-	Maintenance  MaintenanceState
-	ID, Group    string
-	Epoch        uint64
-	Role         Role
-	Commit       uint64
-	RejoinID     string `json:",omitempty"`
-	RejoinCommit uint64 `json:",omitempty"`
-	RejoinDigest string `json:",omitempty"`
+	Maintenance                                                             MaintenanceState
+	ID, Group                                                               string
+	Epoch                                                                   uint64
+	Role                                                                    Role
+	Commit                                                                  uint64
+	RejoinID                                                                string `json:",omitempty"`
+	RejoinCommit                                                            uint64 `json:",omitempty"`
+	RejoinDigest                                                            string `json:",omitempty"`
+	PendingConfiguration, ConfigurationID, ConfigurationDigest, RetentionID string `json:",omitempty"`
+	RetentionFloor                                                          uint64 `json:",omitempty"`
+	RestoredArchive                                                         string `json:",omitempty"`
 }
 
 // Checkpoint contains ALL application state at Index, including prepared

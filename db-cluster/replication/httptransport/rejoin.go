@@ -26,6 +26,14 @@ func serveRejoin(w http.ResponseWriter, req *http.Request, n *r.Node, enabled bo
 		return
 	}
 	switch req.Method + " " + req.PathValue("action") {
+	case "POST recovery-archive":
+		if err := serveRecoveryArchive(w, req, n); err != nil {
+			fail(err)
+		}
+	case "POST rejoin-archive":
+		if err := receiveRecoveryArchive(w, req, n); err != nil {
+			fail(err)
+		}
 	case "GET rejoin-anchor":
 		a, err := n.RejoinAnchor(req.Context())
 		if err != nil {

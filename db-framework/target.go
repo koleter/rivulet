@@ -14,6 +14,7 @@ import (
 type RemoteTarget struct {
 	Replica RemoteReplica
 	Timeout time.Duration
+	Context context.Context
 }
 
 func (t RemoteTarget) context() (context.Context, context.CancelFunc) {
@@ -21,7 +22,11 @@ func (t RemoteTarget) context() (context.Context, context.CancelFunc) {
 	if d <= 0 {
 		d = 3 * time.Second
 	}
-	return context.WithTimeout(context.Background(), d)
+	base := t.Context
+	if base == nil {
+		base = context.Background()
+	}
+	return context.WithTimeout(base, d)
 }
 func (t RemoteTarget) Status() cluster.Status {
 	ctx, cancel := t.context()

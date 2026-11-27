@@ -72,7 +72,9 @@ func TestApplicationCacheAheadOfCommitIsNeverTrusted(t *testing.T) {
 }
 
 func TestLargeCheckpointStreamsOverHTTPAndRestarts(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	// This verifies a large durable archive, not a throughput target. Allow
+	// race instrumentation and concurrent fsync integration tests on slower disks.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	dir := t.TempDir()
 	open := func(id string) storage.Engine {

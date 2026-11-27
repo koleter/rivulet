@@ -64,6 +64,7 @@ type Options struct {
 	Timeout           time.Duration
 	TimeoutPolicy     TimeoutPolicy
 	Promotion         *PrimaryOptions
+	Configuration     *cluster.ConfigurationTicket
 }
 type PrimaryOptions struct {
 	Members       []string
@@ -73,24 +74,27 @@ type PrimaryOptions struct {
 	TimeoutPolicy TimeoutPolicy
 }
 type diskImage struct {
-	Maintenance  MaintenanceState
-	Version      int
-	ID, Group    string
-	Epoch        uint64
-	Role         Role
-	RejoinID     string `json:",omitempty"`
-	RejoinCommit uint64 `json:",omitempty"`
-	RejoinDigest string `json:",omitempty"`
-	Entries      []Entry
-	Commit       uint64
-	State        []byte
-	Base         uint64
-	BaseEpoch    uint64
-	BaseDigest   string
-	BaseState    []byte
-	BaseChecksum string
-	BaseStreamed bool  `json:",omitempty"`
-	BaseSize     int64 `json:",omitempty"`
+	Maintenance                                                             MaintenanceState
+	Version                                                                 int
+	ID, Group                                                               string
+	Epoch                                                                   uint64
+	Role                                                                    Role
+	RejoinID                                                                string `json:",omitempty"`
+	RejoinCommit                                                            uint64 `json:",omitempty"`
+	RejoinDigest                                                            string `json:",omitempty"`
+	Entries                                                                 []Entry
+	Commit                                                                  uint64
+	State                                                                   []byte
+	Base                                                                    uint64
+	BaseEpoch                                                               uint64
+	BaseDigest                                                              string
+	BaseState                                                               []byte
+	BaseChecksum                                                            string
+	BaseStreamed                                                            bool   `json:",omitempty"`
+	BaseSize                                                                int64  `json:",omitempty"`
+	PendingConfiguration, ConfigurationID, ConfigurationDigest, RetentionID string `json:",omitempty"`
+	RetentionFloor                                                          uint64 `json:",omitempty"`
+	RestoredArchive                                                         string `json:",omitempty"`
 }
 type Node struct {
 	mu                         sync.Mutex
@@ -154,7 +158,7 @@ func New(o Options) (*Node, error) {
 	if o.AckCondition.NeedsDisk() && !persistent(o) {
 		return nil, fmt.Errorf("durable ACK requires persistent local engine")
 	}
-	if o.Role == Recovering && (o.RejoinID == "" || o.LogStore == nil) {
+	if o.Role == Recovering && ((o.RejoinID == "" && o.Configuration == nil) || o.LogStore == nil) {
 		return nil, fmt.Errorf("recovering node needs operation ID and incremental log")
 	}
 	if o.Role == Maintenance && (o.SwitchRecovery == nil || o.LogStore == nil) {
@@ -217,6 +221,9 @@ func (n *Node) available() error {
 	}
 	if n.image.Role == Recovering || n.image.Role == Maintenance {
 		return E(Unavailable, "replica is quarantined for rejoin")
+	}
+	if n.image.PendingConfiguration != "" {
+		return E(Unavailable, "replica configuration publication pending")
 	}
 	return nil
 }
@@ -412,7 +419,7 @@ func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r := n.receipt()
-	return Status{ID: n.image.ID, Group: n.image.Group, Role: n.image.Role, Epoch: n.image.Epoch, Last: r.Received, Received: r.Received, Durable: r.Durable, Applied: r.Applied, Checkpoint: n.image.Base, Committed: r.Committed, Persistent: persistent(n.options), Available: n.available() == nil, RejoinID: n.image.RejoinID, ControlReady: n.storageAvailable() == nil, ControlRole: n.image.Maintenance.ControlRole, SwitchID: n.image.Maintenance.ID}
+	return Status{ID: n.image.ID, Group: n.image.Group, Role: n.image.Role, Epoch: n.image.Epoch, Last: r.Received, Received: r.Received, Durable: r.Durable, Applied: r.Applied, Checkpoint: n.image.Base, Committed: r.Committed, Persistent: persistent(n.options), Available: n.available() == nil, RejoinID: n.image.RejoinID, ControlReady: n.storageAvailable() == nil, ControlRole: n.image.Maintenance.ControlRole, SwitchID: n.image.Maintenance.ID, PendingConfiguration: n.image.PendingConfiguration, ConfigurationID: n.image.ConfigurationID, RetentionID: n.image.RetentionID}
 }
 func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, error) {
 	n.mu.Lock()
@@ -446,6 +453,9 @@ func (n *Node) ChangeRole(epoch uint64, role Role, required uint64) error {
 	return n.changeRole(epoch, role, required)
 }
 func (n *Node) changeRole(epoch uint64, role Role, required uint64) error {
+	if n.image.PendingConfiguration != "" {
+		return E(Conflict, "configuration publication pending")
+	}
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}

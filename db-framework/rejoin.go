@@ -9,16 +9,30 @@ import (
 )
 
 type RejoinBackendOptions struct {
-	Client *Client
-	Start  func(context.Context, cluster.RejoinPlan) error // idempotent platform/application process startup
+	Client   *Client
+	Start    func(context.Context, cluster.RejoinPlan) error // idempotent platform/application process startup
+	Transfer replication.TransferOptions
 }
-type RejoinBackend struct{ options RejoinBackendOptions }
+type RejoinBackend struct {
+	options RejoinBackendOptions
+	slots   chan struct{}
+}
 
 func NewRejoinBackend(o RejoinBackendOptions) (*RejoinBackend, error) {
 	if o.Client == nil {
 		return nil, fmt.Errorf("management client required")
 	}
-	return &RejoinBackend{options: o}, nil
+	if err := o.Transfer.Validate(); err != nil {
+		return nil, err
+	}
+	limit := o.Transfer.Concurrency
+	if limit == 0 {
+		limit = 1
+	}
+	if limit > 64 {
+		return nil, fmt.Errorf("recovery concurrency must be at most 64")
+	}
+	return &RejoinBackend{options: o, slots: make(chan struct{}, limit)}, nil
 }
 func (b *RejoinBackend) replicas(ctx context.Context, p cluster.RejoinPlan) (RemoteReplica, RemoteReplica, error) {
 	c, err := b.options.Client.Refresh(ctx)
@@ -52,6 +66,12 @@ func (b *RejoinBackend) Quarantine(ctx context.Context, p cluster.RejoinPlan) er
 	return nil
 }
 func (b *RejoinBackend) Synchronize(ctx context.Context, p cluster.RejoinPlan) (cluster.RejoinEvidence, error) {
+	select {
+	case b.slots <- struct{}{}:
+		defer func() { <-b.slots }()
+	case <-ctx.Done():
+		return cluster.RejoinEvidence{}, ctx.Err()
+	}
 	s, t, err := b.replicas(ctx, p)
 	if err != nil {
 		return cluster.RejoinEvidence{}, err
@@ -70,12 +90,31 @@ func (b *RejoinBackend) Synchronize(ctx context.Context, p cluster.RejoinPlan) (
 	if a.Node != p.Node || a.Group != p.Group || a.Epoch != p.Epoch || a.Operation != p.ID {
 		return cluster.RejoinEvidence{}, fmt.Errorf("unexpected target anchor")
 	}
-	image, err := s.RecoverySnapshot(ctx, a)
-	if err != nil {
-		return cluster.RejoinEvidence{}, err
-	}
-	if err = t.InstallRejoin(ctx, a, p.Source, image); err != nil {
-		return cluster.RejoinEvidence{}, err
+	sourceStream, streamed := s.(replication.RecoveryArchiver)
+	targetStream, targetOK := t.(replication.RecoveryArchiver)
+	if streamed && targetOK {
+		archive, reader, e := sourceStream.OpenRecoveryArchive(ctx, &a, b.options.Transfer)
+		if e != nil {
+			return cluster.RejoinEvidence{}, e
+		}
+		defer reader.Close()
+		if archive.Source != p.Source || archive.Group != p.Group || archive.Epoch != p.Epoch {
+			return cluster.RejoinEvidence{}, fmt.Errorf("unexpected archive source")
+		}
+		if err = targetStream.InstallRecoveryArchive(ctx, archive, reader, b.options.Transfer); err != nil {
+			return cluster.RejoinEvidence{}, err
+		}
+	} else {
+		image, e := s.RecoverySnapshot(ctx, a)
+		if e != nil {
+			return cluster.RejoinEvidence{}, e
+		}
+		if b.options.Transfer.MaxBytes > 0 && int64(len(image)) > b.options.Transfer.MaxBytes {
+			return cluster.RejoinEvidence{}, replication.ErrTransferBudget
+		}
+		if err = t.InstallRejoin(ctx, a, p.Source, image); err != nil {
+			return cluster.RejoinEvidence{}, err
+		}
 	}
 	a, err = t.RejoinAnchor(ctx)
 	if err != nil {

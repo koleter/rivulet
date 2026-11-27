@@ -21,14 +21,14 @@ func (n *Node) last() uint64 {
 	return n.image.Base + uint64(len(n.image.Entries))
 }
 func (i diskImage) metadata() LogMetadata {
-	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest}
+	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest, PendingConfiguration: i.PendingConfiguration, ConfigurationID: i.ConfigurationID, ConfigurationDigest: i.ConfigurationDigest, RetentionID: i.RetentionID, RestoredArchive: i.RestoredArchive, RetentionFloor: i.RetentionFloor}
 }
 func (i diskImage) logState() LogState {
 	return LogState{Metadata: i.metadata(), Checkpoint: Checkpoint{Index: i.Base, Epoch: i.BaseEpoch, Digest: i.BaseDigest, State: i.BaseState, Checksum: i.BaseChecksum, Streamed: i.BaseStreamed, Size: i.BaseSize}, Entries: i.Entries}
 }
 func imageFromLog(s LogState) diskImage {
 	m, c := s.Metadata, s.Checkpoint
-	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, BaseStreamed: c.Streamed, BaseSize: c.Size, Entries: s.Entries}
+	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, BaseStreamed: c.Streamed, BaseSize: c.Size, Entries: s.Entries, PendingConfiguration: m.PendingConfiguration, ConfigurationID: m.ConfigurationID, ConfigurationDigest: m.ConfigurationDigest, RetentionID: m.RetentionID, RestoredArchive: m.RestoredArchive, RetentionFloor: m.RetentionFloor}
 }
 func imageDigest(i diskImage, index uint64) (string, bool) {
 	if index == i.Base {
@@ -161,7 +161,7 @@ func (n *Node) restore() error {
 		}
 	}
 	if loaded {
-		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Role != Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == Recovering && n.image.Epoch > n.options.Epoch) {
+		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Configuration == nil && ((n.options.Role != Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == Recovering && n.image.Epoch > n.options.Epoch))) {
 			return fmt.Errorf("stored identity/epoch/role mismatch")
 		}
 		var m StateMachine
@@ -182,7 +182,12 @@ func (n *Node) restore() error {
 			return err
 		}
 	}
-	if n.options.Role == Recovering {
+	if n.options.Configuration != nil {
+		if err := n.restoreConfiguration(loaded); err != nil {
+			return err
+		}
+	}
+	if n.options.Role == Recovering && n.options.Configuration == nil {
 		activated := n.image.Role == Follower && n.image.Epoch == n.options.Epoch && n.image.RejoinID == n.options.RejoinID
 		if !activated {
 			n.image.Role = Recovering
@@ -381,6 +386,9 @@ func (n *Node) Checkpoint(ctx context.Context) error {
 	}
 	if len(n.options.Downstream) > 0 && len(n.options.Members) == 0 {
 		return E(Invalid, "checkpoint requires all descendant member IDs")
+	}
+	if n.image.RetentionID != "" {
+		return E(Unavailable, "checkpoint protected by active recovery %s", n.image.RetentionID)
 	}
 	if n.image.Commit == n.image.Base {
 		return nil

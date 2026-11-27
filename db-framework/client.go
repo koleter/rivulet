@@ -22,14 +22,23 @@ type ShardRoute struct {
 	Nodes      []string // preferred primary first; actual role is obtained from Status
 	ReadPolicy routing.ReadPolicy
 }
+
+func controlTimeout(value time.Duration) time.Duration {
+	if value > 0 {
+		return value
+	}
+	return 3 * time.Second
+}
+
 type ClientOptions struct {
-	Nodes        []Endpoint
-	Shards       []ShardRoute
-	JournalShard string
-	Model        model.Plugin // match the runtime's single model or static model.Catalog and codec versions
-	Router       model.Router
-	Transport    Transport
-	Topology     cluster.TopologyProvider
+	Nodes          []Endpoint
+	Shards         []ShardRoute
+	JournalShard   string
+	Model          model.Plugin // match the runtime's single model or static model.Catalog and codec versions
+	Router         model.Router
+	Transport      Transport
+	Topology       cluster.TopologyProvider
+	ControlTimeout time.Duration
 }
 
 // Client owns no listeners, engines or coordinator state. All transaction
@@ -150,7 +159,7 @@ func (c *Client) Backend(shard string) core.Executor {
 }
 func (c *Client) Replica(shard, node string) (RemoteReplica, error) {
 	if c.options.Topology != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout(c.options.ControlTimeout))
 		defer cancel()
 		return c.metadataReplica(ctx, shard, node)
 	}
@@ -317,7 +326,7 @@ func (f *Framework) remoteClient() (*Client, error) {
 	if err := f.running(); err != nil {
 		return nil, err
 	}
-	o := ClientOptions{JournalShard: f.options.JournalShard, Model: f.options.Model, Router: f.options.Router, Transport: f.options.Transport, Topology: f.options.Topology}
+	o := ClientOptions{JournalShard: f.options.JournalShard, Model: f.options.Model, Router: f.options.Router, Transport: f.options.Transport, Topology: f.options.Topology, ControlTimeout: f.options.ControlTimeout}
 	for _, n := range f.options.Nodes {
 		o.Nodes = append(o.Nodes, Endpoint{ID: n.ID, URL: f.urls[n.ID]})
 	}
@@ -344,20 +353,26 @@ func (f *Framework) journalOwner(ctx context.Context) (core.Executor, error) {
 	}
 	var expected cluster.GroupInfo
 	if f.options.Topology != nil {
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, controlTimeout(f.options.ControlTimeout))
 		defer cancel()
 		t, err := snapshotTopology(ctx, f.options.Topology)
 		if err != nil {
 			return nil, err
 		}
 		expected = t.Groups[f.options.JournalShard]
-		if expected.Switch != nil {
+		if groupTransitioning(t, expected) {
 			return nil, core.E(core.Unavailable, "ownership transition pending")
 		}
 	}
 	var owner *replica.Node
 	var epoch uint64
+	f.mu.Lock()
+	var replicas []*replica.Node
 	for _, n := range f.replicas[f.options.JournalShard] {
+		replicas = append(replicas, n)
+	}
+	f.mu.Unlock()
+	for _, n := range replicas {
 		s := n.Status()
 		if s.Available && s.Role == replication.Primary && (expected.ID == "" || (expected.Primary == s.ID && expected.Epoch == s.Epoch)) {
 			if owner != nil {

@@ -12,15 +12,16 @@ const (
 )
 
 type Status struct {
-	ID, Group                              string
-	Role                                   Role
-	Epoch, Last, Committed                 uint64
-	Received, Durable, Applied, Checkpoint uint64
-	Persistent, Available                  bool
-	RejoinID                               string
-	ControlReady                           bool // storage healthy; business/ACK may still be quarantined
-	ControlRole                            Role // actual durable role while in maintenance
-	SwitchID                               string
+	ID, Group                                          string
+	Role                                               Role
+	Epoch, Last, Committed                             uint64
+	Received, Durable, Applied, Checkpoint             uint64
+	Persistent, Available                              bool
+	RejoinID                                           string
+	ControlReady                                       bool // storage healthy; business/ACK may still be quarantined
+	ControlRole                                        Role // actual durable role while in maintenance
+	SwitchID                                           string
+	PendingConfiguration, ConfigurationID, RetentionID string `json:",omitempty"`
 }
 type StateStore interface {
 	Load() ([]byte, error)

@@ -58,9 +58,10 @@ type RPCServer interface {
 	Close(context.Context) error
 }
 type RPCServerOptions struct {
-	Listener    net.Listener
-	Replicas    map[string]Replica
-	Coordinator CoordinatorService
+	Listener       net.Listener
+	Replicas       map[string]Replica
+	Coordinator    CoordinatorService
+	ResolveReplica func(string) Replica
 }
 
 // Transport permits custom RPC implementations without framework/internal imports.
@@ -88,7 +89,11 @@ func (t *httpTransport) Serve(o RPCServerOptions) (RPCServer, error) {
 	for id, n := range o.Replicas {
 		shards[id] = n
 	}
-	return transport.Start(transport.ServerOptions{Listener: o.Listener, Shards: shards, Coordinator: o.Coordinator, Middleware: t.options.Middleware, AllowAdministration: t.options.AllowAdministration})
+	var resolve func(string) transport.Replica
+	if o.ResolveReplica != nil {
+		resolve = func(shard string) transport.Replica { return o.ResolveReplica(shard) }
+	}
+	return transport.Start(transport.ServerOptions{Listener: o.Listener, Shards: shards, Coordinator: o.Coordinator, Middleware: t.options.Middleware, AllowAdministration: t.options.AllowAdministration, ResolveReplica: resolve})
 }
 
 // Server owns one physical node; Framework with no LocalNodeID remains embedded.

@@ -227,17 +227,29 @@ func (n *Node) ship(ctx context.Context, p AckPolicy, c Condition, l uint64) boo
 }
 
 func (n *Node) Sync(ctx context.Context, f Frame) ([]Receipt, error) {
+	return n.syncFrame(ctx, f, "")
+}
+func (n *Node) syncFrame(ctx context.Context, f Frame, configuration string) ([]Receipt, error) {
 	// Detach caller-owned bytes; malformed frames are rejected before mutation.
 	f.Entries = cloneEntries(f.Entries)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err := n.available(); err != nil {
-		return nil, err
+	var available error
+	if configuration != "" {
+		available = n.storageAvailable()
+		if n.image.PendingConfiguration != configuration || f.Snapshot != nil || f.Probe {
+			available = E(Conflict, "invalid configuration synchronization")
+		}
+	} else {
+		available = n.available()
+	}
+	if available != nil {
+		return nil, available
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if n.image.Role != Follower || f.Group != n.image.Group || f.Epoch != n.image.Epoch {
+	if (n.image.Role != Follower && !(configuration != "" && n.image.Role == Recovering)) || f.Group != n.image.Group || f.Epoch != n.image.Epoch {
 		return nil, E(Conflict, "replica role/group/epoch mismatch")
 	}
 	if f.Probe {

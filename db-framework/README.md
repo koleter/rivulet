@@ -10,6 +10,8 @@
 
 现已提供配置化 [mysql-kv Profile](examples/mysql-kv/README.md)：内存/落盘与事务开关独立，使用 MySQL 协议执行固定 KV 表的 SQL 子集。运行 `go run ./cmd/dbplan serve -config examples/mysql-kv/memory-txn.json`；模块工厂、能力校验、兼容范围及故障恢复见[实现说明](docs/12-configurable-mysql-kv.md)。配置解析位于 Profile 装配层，核心继续接受 Go Options。
 
+配置化集群现已支持副本增减、整分片迁移、自动均衡、MySQL 共享控制存储、节点进程代理、流式恢复、备份恢复和观测。阅读入口为[带中文注释的调试 Demo](examples/clusterlab/README.md)，运行 `go run ./examples/clusterlab -scenario all`；[集群运维说明](docs/13-cluster-completion.md) 给出配置、CLI、故障续作及范围。
+
 ## 三个模块
 
 | 模块 | 职责 |
@@ -50,7 +52,7 @@ Options.Topology / ClientOptions.Topology 可注入静态或持久化提供者�
 
 cluster.ManagedFailover 保存切换意图；cluster.RejoinController 配合 framework.RejoinBackend 执行隔离、恢复启动、提交前缀验证、同步和激活。recovering 节点拒绝读写及普通复制确认，恢复后保留原 ACK 要求。管理阶段和激活证据持久化，可在管理/恢复节点强杀后续作。
 
-[拓扑与重新加入说明](docs/08-topology-and-rejoin.md) 包含初始化和 API 示例。当前管理存储要求单活写入者，已有复制组成员集合固定；在线增减副本与分片迁移仍待后续实现。
+[拓扑与重新加入说明](docs/08-topology-and-rejoin.md) 包含初始化和 API 示例。管理操作按域独占执行；可选共享 MySQL 后端提供跨机器所有权。副本增减与整分片迁移通过持久 placement 阶段和发布收据完成。
 
 Options.Startup 可选择 StrictStartup（默认）或 MaintenanceStartup。后者支持未完成切换时的控制接口冷启动，先核对持久角色/epoch，待 LastSwitch 发布凭据保存后才开放业务和 ACK；旧主保持隔离。公开 ManagerOptions 组装管理流程，并通过 ManagementOwnership 串行化写操作。[独立管理程序](examples/manager/README.md) 提供 init/serve/status/switch/resume/rejoin 入口；参数只组装 Go Options。
 
@@ -85,9 +87,9 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 
 旧 dbplan/replication 导入改为 dbplan/cluster/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
 
-当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。默认执行层已按记录存储用户数据、版本、锁、分支及决定，支持一致快照、点读认证写入、安全版本 GC，以及流式检查点/空副本引导；范围/谓词隔离、流式 fenced-rejoin、完整数据库协议和生产运维继续推进。见[存储化 MVCC 与快照](docs/11-stored-mvcc-and-snapshots.md)。
+当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。默认执行层已按记录存储用户数据、版本、锁、分支及决定，支持一致快照、点读认证写入、安全版本 GC，以及流式检查点/空副本引导；已增加流式重加入、备份恢复、代理和指标；范围/谓词隔离、完整数据库协议和生产 SLA 仍未提供。见[存储化 MVCC 与快照](docs/11-stored-mvcc-and-snapshots.md)。
 
-已验证三个独立框架进程完成跨分片事务，在 PREPARE/持久提交决定后强杀协调或参与节点并恢复；也覆盖实际进程隔离后的远端受控切换、活动事务恢复互斥、回复丢失及 TLS。已增加持久拓扑、权威 epoch 校验和旧副本重新加入；完整数据库协议、在线成员重配和多活管理控制面尚待后续实现。详见[多进程运行与所有权](docs/07-multiprocess-runtime.md)及[增量日志与恢复](docs/06-incremental-log-and-recovery.md)。
+已验证三个独立框架进程完成跨分片事务，在 PREPARE/持久提交决定后强杀协调或参与节点并恢复；也覆盖实际进程隔离后的远端受控切换、活动事务恢复互斥、回复丢失及 TLS。已增加持久拓扑、权威 epoch 校验和旧副本重新加入；完整数据库协议和同时多写者的管理控制面尚待后续实现。详见[多进程运行与所有权](docs/07-multiprocess-runtime.md)及[增量日志与恢复](docs/06-incremental-log-and-recovery.md)。
 
 ## 文档
 
@@ -103,3 +105,5 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 - [统一多模型内核与实施边界](docs/09-unified-multimodel-kernel.md)
 - [日志按需读取、分段 WAL 与资源控制](docs/10-log-resource-control.md)
 - [存储化 MVCC、跨分片一致快照和流式检查点](docs/11-stored-mvcc-and-snapshots.md)
+- [配置化集群、调度和运维](docs/13-cluster-completion.md)
+- [带注释的完整集群调试 Demo](examples/clusterlab/README.md)

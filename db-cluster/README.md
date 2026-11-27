@@ -60,4 +60,6 @@ workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多�
 
 旧 dbplan/replication 导入迁至 dbplan/cluster/replication，HTTP 导入增加相同前缀。原 db-replication 目录及 go.mod 已删除。新增 LogStore 路径使用 v3 检查点，旧 v2 可导入，旧 Store 路径保留；v1 仍需显式迁移。旧二进制不能读取 v3，当前不保证混合版本滚动升级。
 
-当前提供增量日志、保守检查点回收及故障恢复。新增 OpenSegmentedLog、IndexedLogStore、节点有限缓存、恢复预算、日志保留上限和 Maintain 阈值回收；旧 OpenFileLog/内存日志仍保留全量后缀参考路径。新增可选 StreamMachine/StreamLogStore/CheckpointPeer 协议，分段日志支持原始流式检查点，框架提供 HTTP 空副本引导。恢复带宽限速、自动多活控制面和生产 SLA 尚未提供。详见[资源控制](../db-framework/docs/10-log-resource-control.md)。
+当前提供增量日志、保守检查点回收及故障恢复。新增 OpenSegmentedLog、IndexedLogStore、节点有限缓存、恢复预算、日志保留上限和 Maintain 阈值回收；旧 OpenFileLog/内存日志仍保留全量后缀参考路径。新增可选 StreamMachine/StreamLogStore/CheckpointPeer 协议，分段日志支持原始流式检查点，框架提供 HTTP 空副本引导。现支持有校验的恢复归档流及单传输限速；自动多写者控制面和生产 SLA 尚未提供。详见[资源控制](../db-framework/docs/10-log-resource-control.md)。
+
+可选 `controlmysql.Store` 为多机管理提供共享 CAS、会话所有权和 generation；`PlacementController` / `PlanBalance` 提供可恢复整组成员变更和有界均衡，数据复制通过 backend 接口适配。独立库仍仅依赖标准库。详见[集群实现与边界](../db-framework/docs/13-cluster-completion.md)。

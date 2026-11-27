@@ -10,11 +10,14 @@ import (
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/transaction"
 	"dbplan/storage"
+	"io"
 	"net"
 	"time"
 )
 
 type NodeOptions struct {
+	// OpenArchive is a verified bootstrap source; replicas enforce newer epochs and an idempotent restore receipt.
+	OpenArchive                 func(shard string) (replication.Archive, io.ReadCloser, error)
 	ID, Address                 string
 	Endpoint                    string       // advertised RPC URL; remote nodes require it
 	Listener                    net.Listener // optional, ownership transfers on Start
@@ -49,6 +52,8 @@ type Options struct {
 	Router              model.Router
 	Transactions        txn.Options
 	ReplicationInterval time.Duration
+	ControlTimeout      time.Duration // metadata/administration discovery budget; zero uses 3s
+	BackupIdentity      string        // application schema/codec identity; optional for embedded callers
 	Placement           placement.Policy
 	Failover            cluster.FailoverController
 	Transport           Transport

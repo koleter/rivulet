@@ -39,6 +39,7 @@ type Options struct {
 	TimeoutPolicy            r.TimeoutPolicy
 	Timeout                  time.Duration
 	Promotion                *r.PrimaryOptions
+	Configuration            *cluster.ConfigurationTicket
 }
 type engineStore struct {
 	engine storage.Engine
@@ -190,7 +191,7 @@ func New(o Options) (*Node, error) {
 			return nil, err
 		}
 	}
-	n, err := r.New(r.Options{ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, CacheEntries: o.CacheEntries, CacheBytes: o.CacheBytes, Recovery: o.Recovery, CheckpointEntries: o.CheckpointEntries, MaxLogEntries: o.MaxLogEntries, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: factory, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
+	n, err := r.New(r.Options{Configuration: o.Configuration, ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, CacheEntries: o.CacheEntries, CacheBytes: o.CacheBytes, Recovery: o.Recovery, CheckpointEntries: o.CheckpointEntries, MaxLogEntries: o.MaxLogEntries, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: factory, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
 	if err == nil && factoryErr != nil {
 		_ = n.Close()
 		err = factoryErr

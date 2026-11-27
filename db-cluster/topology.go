@@ -13,13 +13,15 @@ var ErrTopologyConflict = errors.New("topology revision conflict")
 
 type NodeInfo struct{ ID, Endpoint string }
 type GroupInfo struct {
-	ID, Primary    string
-	Epoch          uint64
-	Followers      []string
-	RequireDurable bool
-	Recovering     map[string]uint64 // node -> fenced previous epoch; still an ACK member
-	Switch         *SwitchIntent     `json:",omitempty"`
-	LastSwitch     *SwitchIntent     `json:",omitempty"` // publication receipt for the current epoch
+	ID, Primary            string
+	Epoch                  uint64
+	Followers              []string
+	RequireDurable         bool
+	Recovering             map[string]uint64  // node -> fenced previous epoch; still an ACK member
+	Switch                 *SwitchIntent      `json:",omitempty"`
+	LastSwitch             *SwitchIntent      `json:",omitempty"` // publication receipt for the current epoch
+	Policy                 *ReplicationPolicy `json:",omitempty"`
+	ChangeID, LastChangeID string             `json:",omitempty"`
 }
 type SwitchIntent struct {
 	OldPrimary, NewPrimary        string
@@ -52,11 +54,12 @@ type RejoinOperation struct {
 	Evidence RejoinEvidence
 }
 type Topology struct {
-	Format   int
-	Revision uint64
-	Nodes    map[string]NodeInfo
-	Groups   map[string]GroupInfo
-	Rejoins  map[string]RejoinOperation
+	Format     int
+	Revision   uint64
+	Nodes      map[string]NodeInfo
+	Groups     map[string]GroupInfo
+	Rejoins    map[string]RejoinOperation
+	Placements map[string]PlacementOperation `json:",omitempty"`
 }
 type TopologyProvider interface {
 	Snapshot(context.Context) (Topology, error)
@@ -151,6 +154,44 @@ func ValidateTopology(t Topology) error {
 			return fmt.Errorf("invalid rejoin operation")
 		}
 	}
+	for id, op := range t.Placements {
+		if id != op.Plan.ID {
+			return fmt.Errorf("placement ID mismatch")
+		}
+		if err := ValidatePlacement(t, op); err != nil {
+			return err
+		}
+		g, ok := t.Groups[op.Plan.Group]
+		if !ok {
+			return fmt.Errorf("placement group missing")
+		}
+		if PlacementStageNumber(op.Stage) < PlacementStageNumber(PlacementPublished) && g.ChangeID != id {
+			return fmt.Errorf("orphaned active placement")
+		}
+		if op.Stage == PlacementPublished && g.LastChangeID != id {
+			return fmt.Errorf("orphaned placement publication")
+		}
+	}
+	for _, g := range t.Groups {
+		if g.ChangeID != "" {
+			op, ok := t.Placements[g.ChangeID]
+			if !ok || op.Plan.Group != g.ID || op.Stage == PlacementPublished || op.Stage == PlacementDone {
+				return fmt.Errorf("invalid active placement")
+			}
+			if op.Stage == PlacementCutover && !SameDesiredGroup(g, op) {
+				return fmt.Errorf("placement cutover differs from plan")
+			}
+			if PlacementStageNumber(op.Stage) < PlacementStageNumber(PlacementCutover) && (g.Epoch != op.Before.Epoch || !sameGroupMembers(g, op.Before) || g.Primary != op.Before.Primary) {
+				return fmt.Errorf("placement changed before cutover")
+			}
+		}
+		if g.LastChangeID != "" {
+			op, ok := t.Placements[g.LastChangeID]
+			if !ok || PlacementStageNumber(op.Stage) < PlacementStageNumber(PlacementPublished) || op.Plan.ExpectedEpoch+1 > g.Epoch {
+				return fmt.Errorf("invalid placement publication receipt")
+			}
+		}
+	}
 	return nil
 }
 
@@ -224,21 +265,39 @@ func (s *StoredTopology) CompareAndSwap(ctx context.Context, expected uint64, ne
 	if err != nil {
 		return err
 	}
+	if err = ValidateTopologyTransition(old, expected, next); err != nil {
+		return err
+	}
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	s.failed = s.options.Store.Save(b)
+	return s.failed
+}
+
+// ValidateTopologyTransition is shared by durable local and remote CAS stores.
+func ValidateTopologyTransition(old Topology, expected uint64, next Topology) error {
 	if old.Revision != expected {
 		return ErrTopologyConflict
 	}
 	if expected == ^uint64(0) || next.Revision != expected+1 {
 		return fmt.Errorf("invalid next topology revision")
 	}
-	if err = ValidateTopology(next); err != nil {
+	if err := ValidateTopology(next); err != nil {
 		return err
 	}
 	for id, g := range old.Groups {
 		n, ok := next.Groups[id]
-		if ok && !sameGroupMembers(g, n) {
-			return fmt.Errorf("online membership changes are not supported by this topology controller")
+		if ok && (!sameGroupMembers(g, n) || g.Primary != n.Primary) && n.ChangeID != "" {
+			op, found := next.Placements[n.ChangeID]
+			if !found || op.Stage != PlacementCutover || !SameDesiredGroup(n, op) || g.Epoch != op.Before.Epoch {
+				return fmt.Errorf("membership change lacks verified placement intent")
+			}
+		} else if ok && !sameGroupMembers(g, n) {
+			return fmt.Errorf("membership change requires a placement operation")
 		}
-		if !ok || n.Epoch < g.Epoch || (n.Epoch == g.Epoch && (n.Primary != g.Primary || !reflect.DeepEqual(n.Followers, g.Followers) || (g.RequireDurable && !n.RequireDurable))) {
+		if !ok || n.Epoch < g.Epoch || (n.Epoch == g.Epoch && (n.Primary != g.Primary || !reflect.DeepEqual(n.Followers, g.Followers) || !reflect.DeepEqual(n.Policy, g.Policy) || (g.RequireDurable && !n.RequireDurable))) {
 			return fmt.Errorf("topology change requires a new epoch")
 		}
 		if n.Epoch == g.Epoch {
@@ -256,10 +315,11 @@ func (s *StoredTopology) CompareAndSwap(ctx context.Context, expected uint64, ne
 			return fmt.Errorf("rejoin operation cannot be replaced or regress")
 		}
 	}
-	b, err := json.Marshal(next)
-	if err != nil {
-		return err
+	for id, op := range old.Placements {
+		n, ok := next.Placements[id]
+		if !ok || !samePlacementPlan(op, n) || PlacementStageNumber(n.Stage) < PlacementStageNumber(op.Stage) || n.RequiredCommit < op.RequiredCommit || (PlacementStageNumber(op.Stage) >= PlacementStageNumber(PlacementCutover) && op.RequiredCommit != n.RequiredCommit) {
+			return fmt.Errorf("placement operation cannot regress or change")
+		}
 	}
-	s.failed = s.options.Store.Save(b)
-	return s.failed
+	return nil
 }

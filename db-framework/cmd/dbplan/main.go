@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"dbplan/cluster"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -29,6 +31,8 @@ func run() error {
 	case "serve", "check-config":
 		flags := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 		path := flags.String("config", "", "JSON profile configuration")
+		supervised := flags.Int("supervised-fd", 0, "supervisor lifeline descriptor; requires instance-lock")
+		instanceLock := flags.String("instance-lock", "", "process lifetime ownership lock")
 		if err := flags.Parse(os.Args[2:]); err != nil {
 			return err
 		}
@@ -53,6 +57,22 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		if (*supervised > 0) != (*instanceLock != "") {
+			return fmt.Errorf("supervised-fd and instance-lock must be set together")
+		}
+		if *supervised > 0 {
+			lifeline := os.NewFile(uintptr(*supervised), "supervisor-lifeline")
+			if lifeline == nil {
+				return fmt.Errorf("invalid supervisor descriptor")
+			}
+			defer lifeline.Close()
+			go func() { _, _ = io.Copy(io.Discard, lifeline); stop() }()
+			release, err := (cluster.FileOwnership{Path: *instanceLock}).Acquire(ctx)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		if err = runtime.Start(ctx); err != nil {
 			return err
 		}
@@ -79,6 +99,6 @@ func run() error {
 		fmt.Fprintln(os.Stdout, "generated:", *out)
 		return nil
 	default:
-		return fmt.Errorf("unknown command")
+		return manage(os.Args[1], os.Args[2:])
 	}
 }

@@ -17,7 +17,7 @@ type StartupPolicy interface {
 type StrictStartup struct{}
 
 func (StrictStartup) Validate(g cluster.GroupInfo) error {
-	if g.Switch != nil {
+	if g.Switch != nil || g.ChangeID != "" {
 		return fmt.Errorf("shard switch pending; maintenance startup required")
 	}
 	return nil
@@ -33,7 +33,33 @@ func (MaintenanceStartup) ParkRecovering() bool             { return true }
 
 type publishedReplica struct {
 	Replica
-	provider cluster.TopologyProvider
+	provider  cluster.TopologyProvider
+	transport Transport
+}
+
+func (r *publishedReplica) OpenRecoveryArchive(ctx context.Context, a *replication.RecoveryAnchor, o replication.TransferOptions) (replication.Archive, io.ReadCloser, error) {
+	source, ok := r.Replica.(replication.RecoveryArchiver)
+	if !ok {
+		return replication.Archive{}, nil, fmt.Errorf("archive streaming unsupported")
+	}
+	return source.OpenRecoveryArchive(ctx, a, o)
+}
+func (r *publishedReplica) InstallRecoveryArchive(ctx context.Context, a replication.Archive, reader io.Reader, o replication.TransferOptions) error {
+	if r.provider != nil {
+		topology, err := snapshotTopology(ctx, r.provider)
+		if err != nil {
+			return err
+		}
+		g := topology.Groups[a.Group]
+		if g.Primary != a.Source || g.Epoch != a.Epoch || g.Switch != nil {
+			return fmt.Errorf("archive source no longer owns group")
+		}
+	}
+	target, ok := r.Replica.(replication.RecoveryArchiver)
+	if !ok {
+		return fmt.Errorf("archive streaming unsupported")
+	}
+	return target.InstallRecoveryArchive(ctx, a, reader, o)
 }
 
 func (r *publishedReplica) SyncCheckpoint(ctx context.Context, f replication.CheckpointFrame, reader io.Reader) ([]replication.Receipt, error) {

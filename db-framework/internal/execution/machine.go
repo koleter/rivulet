@@ -13,13 +13,14 @@ type branchRecord struct {
 	State  State  `json:"state"`
 }
 type image struct {
-	Version  int                     `json:"version"`
-	Revision uint64                  `json:"revision"`
-	Cells    map[string]Cell         `json:"cells"`
-	Locks    map[string]string       `json:"locks"`
-	Branches map[string]branchRecord `json:"branches"`
-	Journal  map[string]Record       `json:"journal"`
-	Direct   map[string]string       `json:"direct,omitempty"`
+	Version     int                     `json:"version"`
+	Revision    uint64                  `json:"revision"`
+	Cells       map[string]Cell         `json:"cells"`
+	Locks       map[string]string       `json:"locks"`
+	Branches    map[string]branchRecord `json:"branches"`
+	Journal     map[string]Record       `json:"journal"`
+	Direct      map[string]string       `json:"direct,omitempty"`
+	Maintenance string                  `json:"maintenance,omitempty"`
 }
 
 // Machine is a deterministic, memory-resident reference engine. Durability is
@@ -53,7 +54,33 @@ func (m *Machine) Apply(c Command) Result {
 func (m *Machine) apply(c Command) Result {
 	s := &m.data
 	switch c.Op {
+	case "maintenance_start":
+		if c.ID == "" || len(c.ID) > 128 {
+			return Result{Error: E(Invalid, "maintenance ID required")}
+		}
+		if s.Maintenance != "" && s.Maintenance != c.ID {
+			return Result{Error: E(Conflict, "another maintenance operation is active")}
+		}
+		for _, r := range s.Journal {
+			if !r.Done {
+				return Result{Error: E(InDoubt, "pending transactions prevent maintenance")}
+			}
+		}
+		s.Maintenance = c.ID
+		return Result{}
+	case "maintenance_end":
+		if c.ID == "" {
+			return Result{Error: E(Invalid, "maintenance ID required")}
+		}
+		if s.Maintenance != "" && s.Maintenance != c.ID {
+			return Result{Error: E(Conflict, "maintenance ID differs")}
+		}
+		s.Maintenance = ""
+		return Result{}
 	case "direct":
+		if s.Maintenance != "" {
+			return Result{Error: E(InDoubt, "cluster maintenance is active")}
+		}
 		if c.ID == "" || len(c.ID) > 128 || c.Branch == nil {
 			return Result{Error: E(Invalid, "direct ID and branch required")}
 		}
@@ -94,6 +121,9 @@ func (m *Machine) apply(c Command) Result {
 		s.Direct[c.ID] = digest
 		return Result{State: Committed}
 	case "snapshot_building":
+		if s.Maintenance != "" {
+			return Result{Snapshot: &Snapshot{ID: s.Maintenance, State: "maintenance"}}
+		}
 		return Result{Snapshot: &Snapshot{}}
 	case "active_snapshots":
 		return Result{}
@@ -187,6 +217,9 @@ func (m *Machine) apply(c Command) Result {
 		}
 		return Result{State: b.State}
 	case "begin":
+		if s.Maintenance != "" {
+			return Result{Error: E(InDoubt, "cluster maintenance is active")}
+		}
 		if c.Request == nil {
 			return Result{Error: E(Invalid, "request required")}
 		}

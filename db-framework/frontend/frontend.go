@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"time"
 )
 
 type Statement interface {
@@ -20,6 +21,7 @@ type Result struct {
 	Affected uint64
 }
 type State struct{ Autocommit, InTransaction bool }
+
 // Session is connection-scoped and driven serially. Close follows the last
 // Execute; a frontend must not call them concurrently.
 type Session interface {
@@ -38,6 +40,7 @@ type Options struct {
 	Listener       net.Listener
 	User, Password string
 	Sessions       SessionFactory
+	CommandTimeout time.Duration
 }
 type Factory func(Options) (Server, error)
 

@@ -54,9 +54,9 @@ func connect(t *testing.T, r *Runtime) *sql.DB {
 	c.Net = "tcp"
 	c.Addr = r.Address()
 	c.DBName = "app"
-	c.Timeout = 3 * time.Second
-	c.ReadTimeout = 5 * time.Second
-	c.WriteTimeout = 5 * time.Second
+	c.Timeout = testControlTimeout(3 * time.Second)
+	c.ReadTimeout = testControlTimeout(30 * time.Second)
+	c.WriteTimeout = testControlTimeout(30 * time.Second)
 	db, err := sql.Open("mysql", c.FormatDSN())
 	if err != nil {
 		t.Fatal(err)

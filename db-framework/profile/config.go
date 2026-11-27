@@ -27,10 +27,11 @@ type Modules struct {
 	Frontend string `json:"frontend"`
 }
 type MySQLConfig struct {
-	Address  string `json:"address"`
-	User     string `json:"user"`
-	Password string `json:"password"`
-	Database string `json:"database"`
+	Address              string `json:"address"`
+	User                 string `json:"user"`
+	Password             string `json:"password"`
+	Database             string `json:"database"`
+	CommandTimeoutMillis int    `json:"command_timeout_ms,omitempty"`
 }
 type Config struct {
 	Version      int               `json:"version"`
@@ -39,6 +40,8 @@ type Config struct {
 	Transactions TransactionConfig `json:"transactions"`
 	Modules      Modules           `json:"modules,omitempty"`
 	MySQL        MySQLConfig       `json:"mysql"`
+	Restore      *RestoreConfig    `json:"restore,omitempty"`
+	Cluster      *ClusterConfig    `json:"cluster,omitempty"`
 }
 
 func Decode(r io.Reader) (Config, error) {
@@ -118,6 +121,9 @@ func (c *Config) defaults() error {
 	if c.MySQL.User == "" {
 		return fmt.Errorf("MySQL user required")
 	}
+	if c.MySQL.CommandTimeoutMillis < 0 || c.MySQL.CommandTimeoutMillis > 3600000 {
+		return fmt.Errorf("command_timeout_ms must be 0..3600000")
+	}
 	if c.MySQL.Database == "" {
 		c.MySQL.Database = "app"
 	}
@@ -125,6 +131,12 @@ func (c *Config) defaults() error {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
 	}) >= 0 {
 		return fmt.Errorf("database must contain 1..64 ASCII letters, digits or underscores")
+	}
+	if c.Restore != nil && (c.Restore.Path == "" || c.Restore.MaxBytes < 0) {
+		return fmt.Errorf("restore path and nonnegative budget required")
+	}
+	if c.Cluster != nil {
+		return c.Cluster.validate()
 	}
 	return nil
 }

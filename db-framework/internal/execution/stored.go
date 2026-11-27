@@ -36,6 +36,7 @@ type storedMeta struct {
 	GCCursor, GCGroup string
 	GCAnchor          bool
 	GCSafe            uint64
+	Maintenance       string `json:",omitempty"`
 }
 type recordTxn struct {
 	s       *Stored
@@ -244,6 +245,27 @@ func (s *Stored) ApplyAt(index uint64, digest string, c Command) (Result, error)
 }
 func (s *Stored) apply(t *recordTxn, c Command) Result {
 	switch c.Op {
+	case "maintenance_start":
+		if c.ID == "" || len(c.ID) > 128 {
+			return Result{Error: E(Invalid, "maintenance ID required")}
+		}
+		if t.meta.Maintenance != "" && t.meta.Maintenance != c.ID {
+			return Result{Error: E(Conflict, "another maintenance operation is active")}
+		}
+		if t.meta.Building != "" || len(t.page("p/", "", 1)) > 0 {
+			return Result{Error: E(InDoubt, "finish snapshot construction and pending transactions first")}
+		}
+		t.meta.Maintenance = c.ID
+		return Result{}
+	case "maintenance_end":
+		if c.ID == "" {
+			return Result{Error: E(Invalid, "maintenance ID required")}
+		}
+		if t.meta.Maintenance != "" && t.meta.Maintenance != c.ID {
+			return Result{Error: E(Conflict, "maintenance ID differs")}
+		}
+		t.meta.Maintenance = ""
+		return Result{}
 	case "direct":
 		if c.ID == "" || len(c.ID) > 128 || c.Branch == nil {
 			return Result{Error: E(Invalid, "direct ID and branch required")}
@@ -259,7 +281,7 @@ func (s *Stored) apply(t *recordTxn, c Command) Result {
 			}
 			return Result{State: Committed}
 		}
-		if t.meta.Building != "" {
+		if t.meta.Building != "" || t.meta.Maintenance != "" {
 			return Result{Error: E(InDoubt, "snapshot is building")}
 		}
 		for _, key := range append(checkKeys(c.Branch.Checks), mutationKeys(c.Branch.Mutations)...) {
@@ -421,7 +443,7 @@ func (s *Stored) apply(t *recordTxn, c Command) Result {
 			}
 			return Result{Record: &prev}
 		}
-		if t.meta.Building != "" {
+		if t.meta.Building != "" || t.meta.Maintenance != "" {
 			return Result{Error: E(InDoubt, "snapshot %s is building", t.meta.Building)}
 		}
 		record := Record{Request: r, Digest: Digest(r), State: Preparing}
@@ -495,6 +517,9 @@ func (s *Stored) apply(t *recordTxn, c Command) Result {
 		}
 		return Result{}
 	case "snapshot_building":
+		if t.meta.Maintenance != "" {
+			return Result{Snapshot: &Snapshot{ID: t.meta.Maintenance, State: "maintenance"}}
+		}
 		return Result{Snapshot: &Snapshot{ID: t.meta.Building, State: "building"}}
 	case "active_snapshots":
 		out := Result{}
@@ -532,6 +557,9 @@ func (s *Stored) snapshotCommand(t *recordTxn, c Command) Result {
 		return Result{Snapshot: &snap}
 	}
 	if c.Op == "snapshot_start" {
+		if t.meta.Maintenance != "" {
+			return Result{Error: E(InDoubt, "cluster maintenance is active")}
+		}
 		if exists {
 			return Result{Snapshot: &snap}
 		}

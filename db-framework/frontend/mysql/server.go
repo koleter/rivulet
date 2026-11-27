@@ -78,7 +78,11 @@ func (s *Server) serve(ctx context.Context, c net.Conn) {
 		delete(s.connections, c)
 		s.mu.Unlock()
 	}()
-	h := &handler{session: session, ctx: ctx}
+	timeout := s.options.CommandTimeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	h := &handler{session: session, ctx: ctx, timeout: timeout}
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	conn, err := s.wire.NewCustomizedConn(&boundedConn{Conn: c}, authentication{s.auth}, h)
 	if err != nil {
@@ -119,6 +123,7 @@ type handler struct {
 	ctx      context.Context
 	conn     *server.Conn
 	prepared int
+	timeout  time.Duration
 }
 type authentication struct {
 	*server.InMemoryAuthenticationHandler
@@ -163,7 +168,11 @@ func (h *handler) HandleQuery(sql string) (*wire.Result, error) {
 	return h.execute(p, nil, false)
 }
 func (h *handler) execute(p frontend.Statement, args []any, binary bool) (*wire.Result, error) {
-	ctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
+	timeout := h.timeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(h.ctx, timeout)
 	defer cancel()
 	r, err := h.session.Execute(ctx, p, args)
 	h.status()

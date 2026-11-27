@@ -169,7 +169,7 @@ func Start(o ServerOptions) (*Server, error) {
 			}
 			write(w, 503, failure{Error: ce})
 		}
-		if strings.Contains(r.PathValue("action"), "rejoin") || r.PathValue("action") == "recovery-snapshot" {
+		if strings.Contains(r.PathValue("action"), "rejoin") || strings.HasPrefix(r.PathValue("action"), "recovery-") {
 			serveRejoin(w, r, n, o.AllowRejoin)
 			return
 		}

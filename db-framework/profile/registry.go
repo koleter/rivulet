@@ -61,6 +61,7 @@ type FrontendModule struct {
 	Contract
 	Factory frontend.Factory
 }
+
 // StorageFactory validates settings and returns deferred open functions. It
 // must not perform I/O; New/check-config run it before runtime startup.
 type StorageFactory func(StorageConfig) (StorageModule, error)
@@ -159,7 +160,13 @@ func (n nativeTransactions) Begin(ctx context.Context, id string) (session.View,
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		closeErr := n.f.CloseReadSnapshot(cleanup, id)
+		client, clientErr := n.f.Client()
+		var closeErr error
+		if clientErr == nil {
+			closeErr = client.CloseSnapshot(cleanup, id)
+		} else {
+			closeErr = clientErr
+		}
 		return nil, fmt.Errorf("open snapshot %s: %w", id, errors.Join(err, closeErr))
 	}
 	return v, nil
@@ -174,13 +181,14 @@ type Manifest struct {
 	Capabilities []Capability `json:"capabilities"`
 }
 type resolved struct {
-	storage      StorageModule
-	transactions TransactionModule
-	model        ModelModule
-	language     LanguageModule
-	session      SessionModule
-	frontend     FrontendModule
-	manifest     Manifest
+	storageFactory StorageFactory
+	storage        StorageModule
+	transactions   TransactionModule
+	model          ModelModule
+	language       LanguageModule
+	session        SessionModule
+	frontend       FrontendModule
+	manifest       Manifest
 }
 
 func resolve(c *Config, r *Registry) (resolved, error) {
@@ -211,6 +219,7 @@ func resolve(c *Config, r *Registry) (resolved, error) {
 	if !ok {
 		return out, fmt.Errorf("unknown storage module %q", c.Storage.Module)
 	}
+	out.storageFactory = sf
 	var err error
 	out.storage, err = sf(c.Storage)
 	if err != nil {

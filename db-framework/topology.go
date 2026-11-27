@@ -3,6 +3,7 @@ package framework
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 
 	"dbplan/cluster"
@@ -21,6 +22,14 @@ func TopologyFromOptions(o Options) (cluster.Topology, error) {
 			return t, fmt.Errorf("ACK condition required")
 		}
 		t.Groups[s.ID] = cluster.GroupInfo{ID: s.ID, Primary: s.Primary, Epoch: s.Epoch, Followers: append([]string(nil), s.Followers...), RequireDurable: s.AckCondition.NeedsDisk()}
+		g := t.Groups[s.ID]
+		switch policy := s.AckPolicy.(type) {
+		case replication.Count:
+			g.Policy = &cluster.ReplicationPolicy{Kind: "count", Count: int(policy), Condition: s.AckCondition.Name()}
+		case replication.All:
+			g.Policy = &cluster.ReplicationPolicy{Kind: "all", Condition: s.AckCondition.Name()}
+		}
+		t.Groups[s.ID] = g
 	}
 	return t, cluster.ValidateTopology(t)
 }
@@ -40,7 +49,7 @@ func metadataEndpoints(ctx context.Context, p cluster.TopologyProvider, group st
 	if !ok {
 		return nil, cluster.GroupInfo{}, core.E(core.NotFound, "group missing from metadata")
 	}
-	if g.Switch != nil {
+	if groupTransitioning(t, g) {
 		return nil, cluster.GroupInfo{}, core.E(core.Unavailable, "group ownership transition is incomplete")
 	}
 	var out []Endpoint
@@ -74,7 +83,7 @@ func (c *Client) Refresh(ctx context.Context) (*Client, error) {
 		if !ok {
 			return nil, core.E(core.NotFound, "shard metadata missing")
 		}
-		if g.Switch != nil {
+		if groupTransitioning(t, g) {
 			return nil, core.E(core.Unavailable, "topology switch pending")
 		}
 		o.Shards[i].Nodes = append([]string{g.Primary}, g.Followers...)
@@ -105,12 +114,35 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 	f.rejoins = map[string]map[string]string{}
 	f.switches = map[string]map[string]cluster.SwitchTicket{}
 	f.pendingSwitch = map[string]bool{}
+	f.configurations = map[string]map[string]cluster.ConfigurationTicket{}
 	if f.options.Topology == nil {
 		return nil
 	}
 	t, err := snapshotTopology(ctx, f.options.Topology)
 	if err != nil {
 		return err
+	}
+	// 独立节点启动时补齐新注册的远端地址，旧配置也能在扩容后重启。
+	// 新节点仅作为远端加入，不为它打开本机存储或监听。
+	if f.options.LocalNodeID != "" {
+		declared := map[string]bool{}
+		for _, node := range f.options.Nodes {
+			declared[node.ID] = true
+		}
+		var registered []string
+		for id := range t.Nodes {
+			if !declared[id] {
+				registered = append(registered, id)
+			}
+		}
+		sort.Strings(registered)
+		for _, id := range registered {
+			node := t.Nodes[id]
+			if err = validateEndpoint(node.Endpoint); err != nil {
+				return err
+			}
+			f.options.Nodes = append(f.options.Nodes, NodeOptions{ID: id, Endpoint: node.Endpoint})
+		}
 	}
 	for i := range f.options.Nodes {
 		n := &f.options.Nodes[i]
@@ -153,10 +185,9 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 		s.Primary = g.Primary
 		s.Followers = append([]string(nil), g.Followers...)
 		s.Epoch = g.Epoch
-		if err = s.AckPolicy.Validate(s.Followers); err != nil {
-			return err
-		}
+
 		f.rejoins[s.ID] = map[string]string{}
+		f.configurations[s.ID] = map[string]cluster.ConfigurationTicket{}
 		for id := range g.Recovering {
 			if f.options.LocalNodeID != "" && id != f.options.LocalNodeID {
 				continue
@@ -175,6 +206,47 @@ func (f *Framework) loadTopology(ctx context.Context) error {
 			}
 			f.rejoins[s.ID][id] = found
 		}
+		if g.Policy != nil {
+			policy, condition, e := conditionFromPolicy(*g.Policy)
+			if e != nil {
+				return e
+			}
+			s.AckPolicy = policy
+			s.AckCondition = condition
+		}
+		if err = s.AckPolicy.Validate(s.Followers); err != nil {
+			return err
+		}
+		operationID := g.ChangeID
+		if operationID == "" {
+			operationID = g.LastChangeID
+		}
+		if operationID != "" {
+			op, ok := t.Placements[operationID]
+			if !ok {
+				return fmt.Errorf("placement startup receipt missing")
+			}
+			if cluster.PlacementStageNumber(op.Stage) < cluster.PlacementStageNumber(cluster.PlacementCutover) {
+				for _, node := range op.Plan.Members() {
+					if !cluster.Contains(op.OldMembers(), node) {
+						f.rejoins[s.ID][node] = op.Plan.OperationID()
+					}
+				}
+			} else if op.Plan.ExpectedEpoch+1 == g.Epoch {
+				members := op.Plan.Members()
+				published := cluster.PlacementStageNumber(op.Stage) >= cluster.PlacementStageNumber(cluster.PlacementPublished)
+				if op.Stage != cluster.PlacementDone {
+					for _, node := range op.OldMembers() {
+						if !cluster.Contains(members, node) {
+							members = append(members, node)
+						}
+					}
+				}
+				for _, node := range members {
+					f.configurations[s.ID][node] = cluster.ConfigurationTicket{Operation: op, Node: node, Published: published}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -183,6 +255,28 @@ type metadataPeer struct {
 	provider    cluster.TopologyProvider
 	transport   Transport
 	node, group string
+}
+
+func (p metadataPeer) SyncCheckpoint(ctx context.Context, frame replication.CheckpointFrame, reader io.Reader) ([]replication.Receipt, error) {
+	topology, err := snapshotTopology(ctx, p.provider)
+	if err != nil {
+		return nil, err
+	}
+	node := topology.Nodes[p.node]
+	target, ok := p.transport.Replica(Endpoint{ID: p.node, URL: node.Endpoint}, p.group).(replication.CheckpointPeer)
+	if !ok {
+		return nil, fmt.Errorf("stream checkpoint unsupported")
+	}
+	return target.SyncCheckpoint(ctx, frame, reader)
+}
+func groupTransitioning(t cluster.Topology, g cluster.GroupInfo) bool {
+	if g.Switch != nil {
+		return true
+	}
+	if g.ChangeID != "" {
+		return cluster.PlacementStageNumber(t.Placements[g.ChangeID].Stage) >= cluster.PlacementStageNumber(cluster.PlacementCutover)
+	}
+	return false
 }
 
 func (p metadataPeer) Sync(ctx context.Context, frame replication.Frame) ([]replication.Receipt, error) {

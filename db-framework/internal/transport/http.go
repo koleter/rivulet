@@ -39,6 +39,9 @@ func (c *Client) request(ctx context.Context, base, method, path string, input, 
 	return request(ctx, c.options.HTTP, base, method, "/v1/shards/"+url.PathEscape(c.options.Shard)+path, input, output)
 }
 func request(ctx context.Context, client *http.Client, base, method, path string, input, output any) error {
+	if err := cluster.CheckOwnership(ctx); err != nil {
+		return err
+	}
 	var b []byte
 	var err error
 	if input != nil {
@@ -52,6 +55,10 @@ func request(ctx context.Context, client *http.Client, base, method, path string
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token := cluster.Token(ctx); token.Generation > 0 {
+		b, _ := json.Marshal(token)
+		req.Header.Set("X-DBPlan-Management", string(b))
+	}
 	response, err := client.Do(req)
 	if err != nil {
 		return err
@@ -150,6 +157,7 @@ type ServerOptions struct {
 	Middleware          func(http.Handler) http.Handler
 	Coordinator         Coordinator
 	AllowAdministration bool
+	ResolveReplica      func(string) Replica
 }
 type Server struct {
 	server   *http.Server
@@ -180,6 +188,9 @@ func Start(o ServerOptions) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/shards/{shard}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		n := shards[r.PathValue("shard")]
+		if n == nil && o.ResolveReplica != nil {
+			n = o.ResolveReplica(r.PathValue("shard"))
+		}
 		if n == nil {
 			write(w, 404, core.Result{Error: core.E(core.NotFound, "shard not hosted")})
 			return
@@ -197,11 +208,29 @@ func Start(o ServerOptions) (*Server, error) {
 			write(w, 503, core.Result{Error: ce})
 		}
 		action := r.Method + " " + r.PathValue("action")
-		if !o.AllowAdministration && (action == "POST snapshot" || action == "POST checkpoint" || action == "POST flush" || action == "POST role" || action == "POST switch-release" || strings.Contains(r.PathValue("action"), "rejoin") || r.PathValue("action") == "recovery-snapshot") {
+		if strings.HasPrefix(r.PathValue("action"), "membership-") {
+			if !o.AllowAdministration {
+				fail(core.E(core.Disabled, "administration is disabled"))
+				return
+			}
+			if err := serveConfiguration(w, r, n); err != nil {
+				fail(err)
+			}
+			return
+		}
+		if !o.AllowAdministration && (action == "POST snapshot" || action == "POST checkpoint" || action == "POST flush" || action == "POST role" || action == "POST switch-release" || strings.Contains(r.PathValue("action"), "rejoin") || strings.HasPrefix(r.PathValue("action"), "recovery-")) {
 			fail(core.E(core.Disabled, "administration is disabled"))
 			return
 		}
 		switch action {
+		case "POST recovery-archive":
+			if err := serveRecoveryArchive(w, r, n); err != nil {
+				fail(err)
+			}
+		case "POST rejoin-archive":
+			if err := receiveRecoveryArchive(w, r, n); err != nil {
+				fail(err)
+			}
 		case "POST checkpoint-stream":
 			if err := receiveCheckpoint(w, r, n); err != nil {
 				fail(err)
@@ -340,7 +369,7 @@ func Start(o ServerOptions) (*Server, error) {
 			write(w, 405, core.Result{Error: core.E(core.Invalid, "unsupported method/action")})
 		}
 	})
-	registerCoordinator(mux, o.Coordinator)
+	registerCoordinator(mux, o.Coordinator, o.AllowAdministration)
 	var handler http.Handler = mux
 	if o.Middleware != nil {
 		handler = o.Middleware(handler)
