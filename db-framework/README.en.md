@@ -10,7 +10,7 @@ Start with the [architecture and migration overview](docs/00-architecture.md) (C
 
 A configurable [mysql-kv profile](examples/mysql-kv/README.en.md) now independently selects memory/disk storage and transactions, exposing a bounded point-key SQL subset through MySQL. Run `go run ./cmd/dbplan serve -config examples/mysql-kv/memory-txn.json`. The profile layer resolves registered factories and validates capability dependencies; the kernel still accepts Go Options. See the [implementation boundaries](docs/12-configurable-mysql-kv.md) (Chinese).
 
-Configurable clusters now include resumable membership changes, whole-shard relocation, bounded balancing, shared MySQL management ownership, process agents, streamed recovery, verified backup/restore and diagnostics. Start with the [annotated debugging demo](examples/clusterlab/README.en.md): `go run ./examples/clusterlab -scenario all`. See [cluster operations and boundaries](docs/13-cluster-completion.md) (Chinese).
+Configurable clusters now include resumable membership changes, whole-shard relocation, bounded balancing, process agents, streamed recovery, verified backup/restore and diagnostics. Start with the [annotated debugging demo](examples/clusterlab/README.en.md): `go run ./examples/clusterlab -scenario all`. See [cluster operations and boundaries](docs/13-cluster-completion.md) (Chinese).
 
 ## Three modules
 
@@ -52,7 +52,7 @@ Inject static or persistent providers through Options.Topology / ClientOptions.T
 
 cluster.ManagedFailover saves switch intent. cluster.RejoinController and framework.RejoinBackend perform fencing, recovery startup, committed-prefix validation, synchronization, and activation. A recovering replica rejects reads/writes and ordinary replication acknowledgments. Original ACK requirements remain in force. Durable stages and activation evidence support resuming after management or returning-node process kills.
 
-See [topology and rejoin](docs/08-topology-and-rejoin.md) (Chinese) for initialization and API examples. Management operations hold exclusive ownership per domain, using local locks or the optional shared MySQL backend. Durable placement stages support replica changes and whole-shard relocation.
+See [topology and rejoin](docs/08-topology-and-rejoin.md) (Chinese) for initialization and API examples. Topology lives in configuration and local state files; management operations run serially on one management host. Durable placement stages support replica changes and whole-shard relocation.
 
 Options.Startup selects StrictStartup (default) or MaintenanceStartup. Maintenance startup exposes control operations for interrupted switches, checks durable roles/epochs, and enables business traffic and ACKs only after the LastSwitch publication receipt is saved. Former primaries remain quarantined. Public ManagerOptions assembles management workflows with ManagementOwnership serializing mutations. The [standalone manager](examples/manager/README.en.md) provides init/serve/status/switch/resume/rejoin; flags only assemble Go Options.
 

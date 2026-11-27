@@ -45,4 +45,4 @@ go test ./db-framework/profile -run TestRealAgentProcessSwitchRejoinAndSuperviso
 
 The first restarts every runtime after a lost response at each placement phase. The second builds a private executable and exercises real process fencing, failover, rejoin, supervisor death and takeover. Attach separately to child processes when needed.
 
-See the [cluster operations and boundaries](../../docs/13-cluster-completion.md) (Chinese) for shared MySQL control storage, agents, CLI, monitoring and backup recovery. This is whole-shard relocation; changing the hash shard count or full MySQL compatibility is outside the implemented scope.
+See the [cluster operations and boundaries](../../docs/13-cluster-completion.md) (Chinese) for topology files, agents, CLI, monitoring and backup recovery. The demo requires no external database. This is whole-shard relocation; changing the hash shard count or full MySQL compatibility is outside the implemented scope.

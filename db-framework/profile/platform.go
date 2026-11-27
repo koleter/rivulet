@@ -16,27 +16,18 @@ import (
 )
 
 type AgentConfig struct {
-	Address      string              `json:"address"`
-	Directory    string              `json:"directory"`
-	Token        string              `json:"token"`
-	Certificate  string              `json:"certificate,omitempty"`
-	Key          string              `json:"key,omitempty"`
-	ControlMySQL *ControlMySQLConfig `json:"control_mysql,omitempty"`
-	Targets      map[string]string   `json:"targets"` // node ID → absolute profile JSON path
+	Address     string            `json:"address"`
+	Directory   string            `json:"directory"`
+	Token       string            `json:"token"`
+	Certificate string            `json:"certificate,omitempty"`
+	Key         string            `json:"key,omitempty"`
+	Targets     map[string]string `json:"targets"` // node ID → absolute profile JSON path
 }
 
 // OpenAgent builds a fixed process allowlist from validated profile configs.
 func OpenAgent(ctx context.Context, c AgentConfig, executable string) (*platform.Agent, func(), error) {
 	o := platform.Options{Directory: c.Directory, Token: c.Token}
 	cleanup := func() {}
-	if c.ControlMySQL != nil {
-		db, store, err := openControl(c.ControlMySQL)
-		if err != nil {
-			return nil, nil, err
-		}
-		cleanup = func() { _ = db.Close() }
-		o.Verify = store.Verify
-	}
 	fail := func(e error) (*platform.Agent, func(), error) { cleanup(); return nil, nil, e }
 	for node, path := range c.Targets {
 		if !filepath.IsAbs(path) {
@@ -59,12 +50,6 @@ func OpenAgent(ctx context.Context, c AgentConfig, executable string) (*platform
 		if config.Cluster == nil || config.Cluster.Node != node {
 			return fail(fmt.Errorf("agent node identity differs"))
 		}
-		if (config.Cluster.ControlMySQL == nil) != (c.ControlMySQL == nil) {
-			return fail(fmt.Errorf("agent and node management backend differ"))
-		}
-		if c.ControlMySQL != nil && *c.ControlMySQL != *config.Cluster.ControlMySQL {
-			return fail(fmt.Errorf("agent and node management namespaces differ"))
-		}
 		lock := filepath.Join(c.Directory, "instances", fmt.Sprintf("%x.lock", node))
 		o.Targets = append(o.Targets, platform.Spec{ID: node, Executable: executable, Directory: filepath.Dir(path), LockPath: lock, Args: []string{"serve", "-config", path, "-supervised-fd", "3", "-instance-lock", lock}})
 	}
@@ -82,7 +67,7 @@ func (c *Control) Platform() *platform.Client {
 	return client
 }
 
-// Manager shares the same lease and authenticated transports across placement,
+// Manager shares operation ownership and authenticated transports across placement,
 // failover, rejoin and the concrete process supervisor.
 func (c *Control) Manager(transfer replication.TransferOptions) (*framework.Manager, error) {
 	p := c.Platform()

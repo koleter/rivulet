@@ -62,4 +62,4 @@ workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多�
 
 当前提供增量日志、保守检查点回收及故障恢复。新增 OpenSegmentedLog、IndexedLogStore、节点有限缓存、恢复预算、日志保留上限和 Maintain 阈值回收；旧 OpenFileLog/内存日志仍保留全量后缀参考路径。新增可选 StreamMachine/StreamLogStore/CheckpointPeer 协议，分段日志支持原始流式检查点，框架提供 HTTP 空副本引导。现支持有校验的恢复归档流及单传输限速；自动多写者控制面和生产 SLA 尚未提供。详见[资源控制](../db-framework/docs/10-log-resource-control.md)。
 
-可选 `controlmysql.Store` 为多机管理提供共享 CAS、会话所有权和 generation；`PlacementController` / `PlanBalance` 提供可恢复整组成员变更和有界均衡，数据复制通过 backend 接口适配。独立库仍仅依赖标准库。详见[集群实现与边界](../db-framework/docs/13-cluster-completion.md)。
+集群拓扑由配置或本地状态保存，不依赖外部数据库；`PlacementController` / `PlanBalance` 提供可恢复整组成员变更和有界均衡，数据复制通过 backend 接口适配。独立库仍仅依赖标准库。详见[集群实现与边界](../db-framework/docs/13-cluster-completion.md)。

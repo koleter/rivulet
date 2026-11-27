@@ -160,7 +160,7 @@ primary, err := manager.ResumeSwitch(ctx, "a")
 
 ResumeSwitch 只完成原意图，不重新选主或递增 epoch。所有目标角色确认后，先原子保存 LastSwitch 并清除 Switch，再逐个 ReleaseSwitch。管理 RPC 从权威提供者核对发布凭据才放行业务。若发布成功后释放前崩溃，节点重启可核对 LastSwitch 恢复；管理程序重复 resume 也可补齐释放。直接使用 replication.Node 时，调用方负责验证发布凭据。发布凭据保留到下一次切换，重新加入不会删除。
 
-Manager 每个写操作通过 ManagementOwnership 获取完整操作所有权，覆盖 fencing、状态写入和 RPC 效果。FileOwnership 是本机 OS 文件锁，macOS/Linux/BSD 支持，强杀后自动释放；所有写入者须遵守同一稳定锁路径。MemoryOwnership 仅限单进程。多机管理可选 controlmysql.Store 和受认证的节点代理；整机隔离仍可替换 Fencer。本功能没有加入共识协议。
+Manager 每个写操作通过 ManagementOwnership 获取完整操作所有权，覆盖 fencing、状态写入和 RPC 效果。FileOwnership 是本机 OS 文件锁，macOS/Linux/BSD 支持，强杀后自动释放；所有写入者须遵守同一稳定锁路径。MemoryOwnership 仅限单进程。管理操作在持有本地状态文件的单一管理节点执行，跨机器数据节点可读取只读 HTTP 拓扑；受认证的节点代理执行受控进程隔离，整机隔离可替换 Fencer。本功能没有加入共识协议。
 
 [可运行示例及中英文说明](../examples/manager/README.md) 包含初始化、只读元数据服务、状态、switch/resume/rejoin、平台接口和数据节点参数。所有配置由业务 Options/接口组装，运行状态和锁文件不属于配置文件。
 

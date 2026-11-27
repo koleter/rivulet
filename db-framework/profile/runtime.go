@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"dbplan/cluster"
-	"dbplan/cluster/controlmysql"
 	"dbplan/cluster/replication"
 	"dbplan/framework"
 	core "dbplan/framework/api"
@@ -41,8 +39,6 @@ type Runtime struct {
 	httpTransport     *http.Transport
 	rpcListener       net.Listener
 	topology          cluster.TopologyProvider
-	controlDB         *sql.DB
-	controlStore      *controlmysql.Store
 	restore           *framework.Backup
 }
 
@@ -88,9 +84,6 @@ func (r *Runtime) Start(ctx context.Context) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			if r.controlDB != nil {
-				_ = r.controlDB.Close()
-			}
 			if r.rpcListener != nil {
 				_ = r.rpcListener.Close()
 			}
@@ -319,9 +312,6 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.closed = true
 	if r.httpTransport != nil {
 		r.httpTransport.CloseIdleConnections()
-	}
-	if r.controlDB != nil {
-		err = errors.Join(err, r.controlDB.Close())
 	}
 	return err
 }

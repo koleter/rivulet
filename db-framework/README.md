@@ -8,9 +8,9 @@
 
 先看 [架构总览与迁移](docs/00-architecture.md)。
 
-现已提供配置化 [mysql-kv Profile](examples/mysql-kv/README.md)：内存/落盘与事务开关独立，使用 MySQL 协议执行固定 KV 表的 SQL 子集。运行 `go run ./cmd/dbplan serve -config examples/mysql-kv/memory-txn.json`；模块工厂、能力校验、兼容范围及故障恢复见[实现说明](docs/12-configurable-mysql-kv.md)。配置解析位于 Profile 装配层，核心继续接受 Go Options。
+现已提供配置化 [mysql-kv Profile](examples/mysql-kv/README.md)：内存/落盘与事务开关独立，使用 MySQL 协议执行固定 KV 表的 SQL 子集。运行 `go run ./cmd/dbplan serve -config examples/mysql-kv/memory-txn.json`；模块工厂、能力校验、兼容范围及故障恢复见[实现说明](docs/12-configurable-mysql-kv.md)。配置解析位于 Profile 装配层，核心继续接受 Go Options。MySQL 在这里表示客户端协议，集群分片和主从复制不依赖外部 MySQL 实例。
 
-配置化集群现已支持副本增减、整分片迁移、自动均衡、MySQL 共享控制存储、节点进程代理、流式恢复、备份恢复和观测。阅读入口为[带中文注释的调试 Demo](examples/clusterlab/README.md)，运行 `go run ./examples/clusterlab -scenario all`；[集群运维说明](docs/13-cluster-completion.md) 给出配置、CLI、故障续作及范围。
+配置化集群现已支持副本增减、整分片迁移、自动均衡、节点进程代理、流式恢复、备份恢复和观测。阅读入口为[带中文注释的调试 Demo](examples/clusterlab/README.md)，运行 `go run ./examples/clusterlab -scenario all`；[集群运维说明](docs/13-cluster-completion.md) 给出配置、CLI、故障续作及范围。
 
 ## 三个模块
 
@@ -52,7 +52,7 @@ Options.Topology / ClientOptions.Topology 可注入静态或持久化提供者�
 
 cluster.ManagedFailover 保存切换意图；cluster.RejoinController 配合 framework.RejoinBackend 执行隔离、恢复启动、提交前缀验证、同步和激活。recovering 节点拒绝读写及普通复制确认，恢复后保留原 ACK 要求。管理阶段和激活证据持久化，可在管理/恢复节点强杀后续作。
 
-[拓扑与重新加入说明](docs/08-topology-and-rejoin.md) 包含初始化和 API 示例。管理操作按域独占执行；可选共享 MySQL 后端提供跨机器所有权。副本增减与整分片迁移通过持久 placement 阶段和发布收据完成。
+[拓扑与重新加入说明](docs/08-topology-and-rejoin.md) 包含初始化和 API 示例。集群元数据由配置和本地状态文件保存，管理操作在单一管理节点串行执行。副本增减与整分片迁移通过持久 placement 阶段和发布收据完成。
 
 Options.Startup 可选择 StrictStartup（默认）或 MaintenanceStartup。后者支持未完成切换时的控制接口冷启动，先核对持久角色/epoch，待 LastSwitch 发布凭据保存后才开放业务和 ACK；旧主保持隔离。公开 ManagerOptions 组装管理流程，并通过 ManagementOwnership 串行化写操作。[独立管理程序](examples/manager/README.md) 提供 init/serve/status/switch/resume/rejoin 入口；参数只组装 Go Options。
 

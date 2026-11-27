@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
@@ -24,11 +23,9 @@ type Control struct {
 	Store      cluster.TopologyStore
 	Ownership  cluster.ManagementOwnership
 	Client     *framework.Client
-	db         *sql.DB
 	http       *http.Transport
 	httpClient *http.Client
 	transport  framework.Transport
-	initialize func(context.Context) error
 }
 
 func OpenControl(c Config, registry *Registry) (*Control, error) {
@@ -48,15 +45,6 @@ func OpenControl(c Config, registry *Registry) (*Control, error) {
 		}
 	}()
 	switch {
-	case cc.ControlMySQL != nil:
-		db, store, err := openControl(cc.ControlMySQL)
-		if err != nil {
-			return nil, err
-		}
-		control.db = db
-		control.Store = store
-		control.Ownership = store
-		control.initialize = store.Initialize
 	case cc.TopologyPath != "":
 		if err = os.MkdirAll(filepath.Dir(cc.TopologyPath), 0700); err != nil {
 			return nil, err
@@ -72,7 +60,7 @@ func OpenControl(c Config, registry *Registry) (*Control, error) {
 		control.Store = store
 		control.Ownership = cluster.FileOwnership{Path: cc.TopologyPath + ".lock"}
 	default:
-		return nil, fmt.Errorf("management needs control_mysql or topology_path; topology_url is read-only")
+		return nil, fmt.Errorf("management requires topology_path; topology_url is read-only")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cc.RPC.CA != "" {
@@ -118,17 +106,9 @@ func (c *Control) Close() error {
 	if c.http != nil {
 		c.http.CloseIdleConnections()
 	}
-	if c.db != nil {
-		return c.db.Close()
-	}
 	return nil
 }
 func (c *Control) Initialize(ctx context.Context) error {
-	if c.initialize != nil {
-		if err := c.initialize(ctx); err != nil {
-			return err
-		}
-	}
 	owned, release, err := cluster.AcquireManagement(ctx, c.Ownership)
 	if err != nil {
 		return err

@@ -1,6 +1,6 @@
 # 配置化集群、调度和运维
 
-本轮在现有非 Raft 主从内核上贯通配置化多节点、可续作成员变更、整分片搬迁、自动均衡、共享管理存储、进程代理、流式重加入、备份恢复及运行观测。内核仍由接口和 Options 组装；JSON 属于可选 `profile` 层。
+集群模块负责节点和分片拓扑、分片路由、副本放置、主从日志复制、切主及故障恢复，不依赖外部数据库。内核由接口和 Options 组装；JSON 属于可选 `profile` 层。进程代理、备份恢复和观测位于框架运维层。
 
 ## 最快阅读入口
 
@@ -56,9 +56,9 @@ go build -o /tmp/dbplan ./cmd/dbplan
 /tmp/dbplan status -config /absolute/n1.json
 ```
 
-`topology_path` 及 `FileOwnership` 仅用于同一主机、本地文件系统。跨机器改用 `control_mysql`；`topology_url` 是只读元数据提供者，不能作为管理命令的写入后端。三者互斥；都省略时使用静态拓扑。
+`topology_path` 保存本地集群元数据，`FileOwnership` 在管理节点上串行化管理操作。跨机器数据节点可通过 `topology_url` 读取该管理节点发布的权威拓扑；管理命令仍在持有状态文件的单一管理节点执行。两项互斥；都省略时使用静态拓扑。
 
-业务入口仍为 MySQL。节点间 HTTP 是内部复制/事务/管理协议，需共享至少 16 字节 bearer token；非回环监听和地址强制 TLS，使用 `rpc.certificate/key/ca` 配置证书。现有 MySQL 前端仍仅允许回环地址，远程业务入口需前端 TLS 模块或受控转发。`command_timeout_ms`、`rpc.request_timeout_ms` 和 `replication_timeout_ms` 可调整调试预算，0 使用默认值，最大 3600000ms。
+`mysql-kv` 演示使用 MySQL 客户端协议连接本框架自身的监听，不需要部署或连接外部 MySQL 实例。节点间 HTTP 是内部复制/事务/管理协议，需共享至少 16 字节 bearer token；非回环监听和地址强制 TLS，使用 `rpc.certificate/key/ca` 配置证书。现有 MySQL 前端仍仅允许回环地址，远程业务入口需前端 TLS 模块或受控转发。`command_timeout_ms`、`rpc.request_timeout_ms` 和 `replication_timeout_ms` 可调整调试预算，0 使用默认值，最大 3600000ms。
 
 各网关的持久快照 ID 带节点前缀。网关重启只清理自己的崩溃会话，业务就绪前完成恢复；不会关闭另一网关仍在使用的快照。
 
@@ -91,19 +91,15 @@ go build -o /tmp/dbplan ./cmd/dbplan
 
 均衡器为纯规划器，按副本和主分片分布及节点容量权重评分，生成有界、确定性计划；仅选健康候选，复用相同管理状态机。它不改变 ACK 数、持久性或副本数量。迁移单位为完整 shard，保持 shard ID 与键哈希不变；没有在线改变分片数量、范围拆分/合并或热点键拆分。
 
-## 跨机器管理所有权
+## 分片和复制所需的元数据
 
-替换 `topology_path`：
+节点 ID/地址、分片 ID、主从成员、epoch、ACK 策略及未完成切换/迁移的阶段，是路由和复制恢复必须保存的集群状态。`Control` 是本库集群管理 API 的名称，元数据保存在配置及本地状态文件中。
 
-```json
-"control_mysql": {"dsn_env": "DBPLAN_CONTROL_DSN", "namespace": "my-cluster"}
-```
+- 固定拓扑使用 `ClusterConfig.nodes/shards`，不启动额外元数据服务。
+- 可变拓扑由 `StoredTopology` 保存到 `topology_path`；每次变更检查 revision，状态文件原子持久化。管理操作使用同一管理主机上的文件锁，覆盖角色变更和元数据发布全过程。
+- 跨机器的数据节点可用已有 `topologyhttp.NewHandler(provider)` 发布的只读 HTTP/TLS 拓扑，通过 `topology_url` 读取。认证和 TLS 由服务装配层设置，不把本机文件锁当作跨机器锁。
 
-DSN 从环境变量读取，不打印到日志；`New` / `check-config` 不连接外部服务。显式 `init-cluster` 创建 InnoDB 控制表并保存初始拓扑。`db-cluster/controlmysql` 仅依赖标准库，通过 `database/sql` 注入驱动；Profile 注入 MySQL 驱动。
-
-管理者通过专用 SQL 连接的 GET_LOCK 串行执行完整操作，持久 generation、会话 ID 和拓扑 revision。CAS 在行锁事务内验证 generation；连接失效取消管理上下文。管理 RPC 和节点代理验证同一 token，过期管理者不能发布新拓扑或影响后继实例。工作线程仍可多进程部署，但每个域同时只有一个有效管理者。
-
-此模式要求所有管理客户端访问同一个权威 MySQL 写入端，保持专用连接的会话粘性。外部控制数据库的 HA、主节点隔离和连接代理语义由其部署保证；GET_LOCK 不提供跨独立 MySQL 实例的共识。语义参考 MySQL 官方文档：[会话锁](https://dev.mysql.com/doc/refman/8.4/en/locking-functions.html)、[InnoDB 锁定读](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)。
+当前采用单一管理者进行受控切换和成员变更，不实现多个管理节点的自动选举或同时写入。管理节点离线时不能发起新的管理变更；使用远程拓扑的请求在无法读取权威元数据时返回不可用。节点角色、已提交日志和复制恢复证据仍由各数据节点保存。没有引入外部 MySQL、etcd、ZooKeeper 或 Raft 作为运行依赖。
 
 ## 实际进程代理与故障切换
 
@@ -118,7 +114,7 @@ DSN 从环境变量读取，不打印到日志；`New` / `check-config` 不连�
 }
 ```
 
-`directory`、目标配置路径必须绝对化。多机代理额外配置 TLS `certificate/key`，以及与节点相同的 `control_mysql`。节点的 `cluster.agents` 声明管理地址，例如：
+`directory`、目标配置路径必须绝对化。远端代理额外配置 TLS `certificate/key`。节点的 `cluster.agents` 声明管理地址，例如：
 
 ```json
 "agents": {
@@ -139,7 +135,7 @@ DSN 从环境变量读取，不打印到日志；`New` / `check-config` 不连�
 /tmp/dbplan rejoin -config /absolute/n1.json -id rejoin-a-n1 -group a -node n1
 ```
 
-代理持久保存随机实例身份和管理 generation；停止请求绑定观察到的实例，过期停止请求不能杀死后继实例。fencing 使用代理自己持有的进程句柄执行 Kill 并 Wait；不凭重启前记录的 PID 杀进程。受管节点持有实例文件锁，读取继承的生命管道；代理死亡后 EOF 使节点关闭退出。新代理取得旧节点的生命周期锁后才能接管，无法证明退出时拒绝操作。
+代理持久保存随机实例身份；停止请求绑定观察到的实例，过期停止请求不能杀死后继实例。fencing 使用代理自己持有的进程句柄执行 Kill 并 Wait；不凭重启前记录的 PID 杀进程。受管节点持有实例文件锁，读取继承的生命管道；代理死亡后 EOF 使节点关闭退出。新代理取得旧节点的生命周期锁后才能接管，无法证明退出时拒绝操作。
 
 `platform.Client` 实现 `cluster.Fencer` 和 Start hook，`profile.Control.Manager` 将其与切换/重加入/placement 接好。进程必须由该代理独占管理；直接启动的其他副本不在其证明范围内。代理不可达时拒绝晋升；断电、整机隔离和失联机器的 STONITH 需替换 `Fencer` 适配器。默认提交证据使用全部可能确认的存活从节点；证据不足时拒绝切主，保留既有 ACK 要求。
 
@@ -163,7 +159,7 @@ DSN 从环境变量读取，不打印到日志；`New` / `check-config` 不连�
 "restore": {"path": "/backups/cluster.tar", "max_bytes": 1073741824}
 ```
 
-每个节点均能读取该文件。先以新的 `topology_path` 或新的控制 MySQL namespace 执行 `init-cluster`，初始化 epoch 严格大于各备份源；再启动节点。成员放置可重新配置，存储后端可选择 memory/bolt/pebble。运行时逐副本拒绝覆盖不同备份或已有提交数据；落盘模式的持久恢复收据令同一配置的重启成为幂等操作，不回滚恢复后的写入。内存模式的收据和后续写入随进程退出丢失，再次启动会重新从备份初始化。恢复完成只清理 manifest 中的旧会话 pin 和匹配的备份屏障。
+每个节点均能读取该文件。先以新的 `topology_path` 执行 `init-cluster`，初始化 epoch 严格大于各备份源；再启动节点。成员放置可重新配置，存储后端可选择 memory/bolt/pebble。运行时逐副本拒绝覆盖不同备份或已有提交数据；落盘模式的持久恢复收据令同一配置的重启成为幂等操作，不回滚恢复后的写入。内存模式的收据和后续写入随进程退出丢失，再次启动会重新从备份初始化。恢复完成只清理 manifest 中的旧会话 pin 和匹配的备份屏障。
 
 备份阻止域内写入，没有增量/PITR、加密或远端对象存储发布。备份进程或日志主节点在解除屏障前死亡时，屏障会保留；确认该备份操作已经终止并丢弃不完整产物后，可在授权管理终端使用 `end-maintenance -id backup:<原ID>` 解除。`/ready` 返回该屏障 ID。不要在有效 placement 中手动解除其屏障，应使用 resume。
 
@@ -189,7 +185,6 @@ DSN 从环境变量读取，不打印到日志；`New` / `check-config` 不连�
 - `TestRealAgentProcessSwitchRejoinAndSupervisorCrash`：实际进程隔离/切主/重加入、代理强杀和接管，拒绝旧实例停止请求。
 - `TestClusterBackupRestoresNewDomainAndNeverRewindsRestart`：完整备份校验、损坏/截断拒绝、新集群恢复及后续写入保留。
 - `TestRecoveryArchivesStreamBeyondLegacyLimitAndPreserveQuarantine` / `TestArchiveBudgetsCorruptionAndRestoreEpoch`：40 MiB 原始流、预算、取消、恢复隔离和新 epoch。
-- `TestMySQLControlPlaneSerializesManagersAndRejectsLostOwnership`（见 `controlmysql_test.go`）：原生临时 MySQL 上的管理互斥、连接丢失、后继 generation 和拒绝旧 CAS；无可用 mysqld 时明确 skip。
 
 这些是当前实现与故障测试边界。任意故障模型、长期网络分区、介质损坏、混合版本升级、完整数据库模型、范围/谓词隔离及生产 SLA 仍需另外验收。
 

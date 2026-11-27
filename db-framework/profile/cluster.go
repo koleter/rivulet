@@ -5,9 +5,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"dbplan/cluster"
-	"dbplan/cluster/controlmysql"
 	"dbplan/cluster/replication"
 	"dbplan/cluster/topologyhttp"
 	"dbplan/framework"
@@ -27,7 +24,6 @@ import (
 	"dbplan/framework/policy/routing"
 	"dbplan/framework/session"
 	"dbplan/storage"
-	_ "github.com/go-sql-driver/mysql"
 )
 
 type ClusterNode struct {
@@ -62,12 +58,7 @@ type ClusterConfig struct {
 	TopologyURL              string                   `json:"topology_url,omitempty"`
 	TopologyPath             string                   `json:"topology_path,omitempty"`
 	RPC                      RPCConfig                `json:"rpc"`
-	ControlMySQL             *ControlMySQLConfig      `json:"control_mysql,omitempty"`
 	ReplicationTimeoutMillis int                      `json:"replication_timeout_ms,omitempty"`
-}
-type ControlMySQLConfig struct {
-	DSNEnv    string `json:"dsn_env"`
-	Namespace string `json:"namespace"`
 }
 
 func (c *ClusterConfig) validate() error {
@@ -84,14 +75,8 @@ func (c *ClusterConfig) validate() error {
 	if c.TopologyPath != "" {
 		providers++
 	}
-	if c.ControlMySQL != nil {
-		providers++
-	}
 	if providers > 1 {
 		return fmt.Errorf("select one topology provider")
-	}
-	if c.ControlMySQL != nil && (c.ControlMySQL.DSNEnv == "" || c.ControlMySQL.Namespace == "") {
-		return fmt.Errorf("control MySQL DSN environment variable and namespace required")
 	}
 	if (c.RPC.Certificate == "") != (c.RPC.Key == "") {
 		return fmt.Errorf("both RPC certificate and key required")
@@ -199,19 +184,6 @@ func (r *Runtime) clusterOptions(base framework.Options) (framework.Options, err
 				http.Error(w, "unauthorized", 401)
 				return
 			}
-			if r.controlStore != nil && req.Method == "POST" {
-				parts := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
-				action := parts[len(parts)-1]
-				admin := action == "role" || action == "switch-release" || strings.HasPrefix(action, "rejoin-") || strings.HasPrefix(action, "recovery-") || strings.HasPrefix(action, "membership-") || strings.HasPrefix(action, "maintenance-") || strings.HasPrefix(action, "placement-") || action == "backup"
-				if admin {
-					var token cluster.ManagementToken
-					if err := json.Unmarshal([]byte(req.Header.Get("X-DBPlan-Management")), &token); err != nil || r.controlStore.Verify(req.Context(), token) != nil {
-						http.Error(w, "invalid management ownership", 403)
-						return
-					}
-					req = req.WithContext(cluster.WithManagementToken(req.Context(), token, func(ctx context.Context) error { return r.controlStore.Verify(ctx, token) }))
-				}
-			}
 			if req.Method == "GET" && (req.URL.Path == "/health" || req.URL.Path == "/ready" || req.URL.Path == "/metrics" || req.URL.Path == "/status") {
 				r.serveDiagnostics(w, req)
 				return
@@ -281,14 +253,6 @@ func (r *Runtime) clusterOptions(base framework.Options) (framework.Options, err
 	base.Transport = framework.NewHTTPTransport(framework.HTTPOptions{Client: client, Middleware: middleware, AllowAdministration: true})
 	base.Startup = framework.MaintenanceStartup{}
 	switch {
-	case c.ControlMySQL != nil:
-		db, store, err := openControl(c.ControlMySQL)
-		if err != nil {
-			return base, err
-		}
-		r.controlDB = db
-		r.controlStore = store
-		base.Topology = store
 	case c.TopologyURL != "":
 		base.Topology = topologyhttp.NewClient(topologyhttp.ClientOptions{URL: c.TopologyURL, HTTP: client})
 	case c.TopologyPath != "":
@@ -312,22 +276,6 @@ func (r *Runtime) clusterOptions(base framework.Options) (framework.Options, err
 	}
 	r.topology = base.Topology
 	return base, nil
-}
-func openControl(c *ControlMySQLConfig) (*sql.DB, *controlmysql.Store, error) {
-	dsn := os.Getenv(c.DSNEnv)
-	if dsn == "" {
-		return nil, nil, fmt.Errorf("control DSN environment variable %q is empty", c.DSNEnv)
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("invalid control DSN in environment variable %q", c.DSNEnv)
-	}
-	store, err := controlmysql.New(controlmysql.Options{DB: db, Namespace: c.Namespace})
-	if err != nil {
-		_ = db.Close()
-		return nil, nil, err
-	}
-	return db, store, nil
 }
 func (r *Runtime) shardStorage(shard string) (StorageModule, error) {
 	c := r.config.Storage
