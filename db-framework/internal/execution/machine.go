@@ -52,6 +52,10 @@ func (m *Machine) Apply(c Command) Result {
 func (m *Machine) apply(c Command) Result {
 	s := &m.data
 	switch c.Op {
+	case "snapshot_building":
+		return Result{Snapshot: &Snapshot{}}
+	case "snapshot_start", "snapshot_ready", "snapshot_close", "snapshot_status", "pin", "unpin", "get_at", "gc":
+		return Result{Error: E(Unsupported, "stored execution with RangeScanner is required")}
 	case "get":
 		if c.Key == "" {
 			return Result{Error: E(Invalid, "key required")}

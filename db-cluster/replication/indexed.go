@@ -44,10 +44,10 @@ func validateLogHead(h LogHead, checksum bool) error {
 		return fmt.Errorf("%w: metadata or log boundary", ErrCorruptLog)
 	}
 	if c.Index == 0 {
-		if c.Epoch != 0 || c.Digest != "" || len(c.State) != 0 || c.Checksum != "" {
+		if c.Epoch != 0 || c.Digest != "" || len(c.State) != 0 || c.Checksum != "" || c.Streamed || c.Size != 0 {
 			return fmt.Errorf("%w: nonempty origin checkpoint", ErrCorruptLog)
 		}
-	} else if c.Epoch == 0 || c.Epoch > m.Epoch || c.Digest == "" || c.Checksum == "" || (checksum && c.Checksum != StateChecksum(c.State)) {
+	} else if c.Epoch == 0 || c.Epoch > m.Epoch || c.Digest == "" || c.Checksum == "" || (c.Streamed && (c.Size <= 0 || c.Size == int64(^uint64(0)>>1) || c.State != nil)) || (!c.Streamed && (c.Size != 0 || (checksum && c.Checksum != StateChecksum(c.State)))) {
 		return fmt.Errorf("%w: checkpoint checksum or epoch", ErrCorruptLog)
 	}
 	if h.LastIndex == c.Index {

@@ -34,6 +34,8 @@ type Checkpoint struct {
 	Index, Epoch     uint64
 	Digest, Checksum string
 	State            []byte
+	Streamed         bool  `json:",omitempty"`
+	Size             int64 `json:",omitempty"`
 }
 
 type LogState struct {
@@ -223,8 +225,13 @@ func (j *journal) write(o logOperation) error {
 func (j *journal) Append(e []Entry) error           { return j.write(logOperation{Entries: e}) }
 func (j *journal) SaveMetadata(m LogMetadata) error { return j.write(logOperation{Metadata: &m}) }
 func (j *journal) TruncateSuffix(last uint64) error { return j.write(logOperation{Truncate: &last}) }
-func (j *journal) Install(s LogState) error         { return j.write(logOperation{Reset: &s}) }
-func (j *journal) Persistent() bool                 { return j.backend.persistent() }
+func (j *journal) Install(s LogState) error {
+	if s.Checkpoint.Streamed {
+		return fmt.Errorf("streamed checkpoint unsupported by legacy journal")
+	}
+	return j.write(logOperation{Reset: &s})
+}
+func (j *journal) Persistent() bool { return j.backend.persistent() }
 func (j *journal) Sync() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()

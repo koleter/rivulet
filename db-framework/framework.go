@@ -382,6 +382,13 @@ func (f *Framework) Execute(ctx context.Context, r core.Request) (core.Record, e
 	if err != nil {
 		return core.Record{}, err
 	}
+	building, err := core.Call(ctx, journal, core.Command{Op: "snapshot_building"})
+	if err != nil {
+		return core.Record{}, err
+	}
+	if building.Snapshot != nil && building.Snapshot.ID != "" {
+		return core.Record{}, core.E(core.InDoubt, "snapshot %s must be resumed or closed", building.Snapshot.ID)
+	}
 
 	external := false
 	internal := 0

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -154,6 +155,19 @@ func (n *Node) appendEntries(entries []Entry) {
 // materialize is used only by the explicitly whole-image snapshot APIs.
 func (n *Node) materialize() (diskImage, error) {
 	i := n.image
+	if i.BaseStreamed {
+		reader, err := n.openCheckpoint(i.logState().Checkpoint)
+		if err != nil {
+			return diskImage{}, err
+		}
+		i.BaseState, err = io.ReadAll(reader)
+		_ = reader.Close()
+		if err != nil {
+			return diskImage{}, err
+		}
+		i.BaseStreamed = false
+		i.BaseSize = 0
+	}
 	if !n.indexed {
 		return i, nil
 	}
@@ -190,10 +204,26 @@ func (n *Node) replayIndexed(h LogHead) (StateMachine, error) {
 		return nil, err
 	}
 	m := n.options.NewStateMachine()
+	success := false
+	defer func() {
+		if !success {
+			discardMachine(m)
+		}
+	}()
 	if m == nil {
 		return nil, fmt.Errorf("state-machine factory returned nil")
 	}
-	if h.Checkpoint.Index > 0 {
+	if h.Checkpoint.Streamed {
+		reader, err := n.openCheckpoint(h.Checkpoint)
+		if err != nil {
+			return nil, err
+		}
+		err = restoreStream(m, reader, h.Checkpoint)
+		_ = reader.Close()
+		if err != nil {
+			return nil, err
+		}
+	} else if h.Checkpoint.Index > 0 {
 		if err := m.Restore(bytes.Clone(h.Checkpoint.State)); err != nil {
 			return nil, err
 		}
@@ -232,7 +262,7 @@ func (n *Node) replayIndexed(h LogHead) (StateMachine, error) {
 			return nil, err
 		}
 		if e.LSN <= h.Metadata.Commit {
-			if _, err = m.Apply(e.Data); err != nil {
+			if _, err = applyEntry(m, e); err != nil {
 				return nil, fmt.Errorf("state replay: %w", err)
 			}
 		}
@@ -245,5 +275,6 @@ func (n *Node) replayIndexed(h LogHead) (StateMachine, error) {
 	if err := n.checkRecovery(start, n.replayEntries, n.replayBytes); err != nil {
 		return nil, err
 	}
+	success = true
 	return m, nil
 }

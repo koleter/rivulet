@@ -83,19 +83,26 @@ func OpenSegmentedLog(o SegmentedLogOptions) (LogStore, error) {
 		if !validSegmentName(m.CheckpointFile, "checkpoint-") {
 			return nil, fmt.Errorf("%w: checkpoint path", ErrCorruptLog)
 		}
-		b, err = readSegmentFile(filepath.Join(o.Path, m.CheckpointFile))
-		if err != nil {
-			return nil, fmt.Errorf("%w: checkpoint: %v", ErrCorruptLog, err)
+		if m.Head.Checkpoint.Streamed {
+			info, e := os.Stat(filepath.Join(o.Path, m.CheckpointFile))
+			if e != nil || info.Size() != m.Head.Checkpoint.Size {
+				return nil, fmt.Errorf("%w: streamed checkpoint file", ErrCorruptLog)
+			}
+		} else {
+			b, err = readSegmentFile(filepath.Join(o.Path, m.CheckpointFile))
+			if err != nil {
+				return nil, fmt.Errorf("%w: checkpoint: %v", ErrCorruptLog, err)
+			}
+			var c Checkpoint
+			if err = decodeSegmentRecord(b, &c); err != nil {
+				return nil, err
+			}
+			d := m.Head.Checkpoint
+			if c.Index != d.Index || c.Epoch != d.Epoch || c.Digest != d.Digest || c.Checksum != d.Checksum {
+				return nil, fmt.Errorf("%w: checkpoint descriptor", ErrCorruptLog)
+			}
+			s.head.Checkpoint = c
 		}
-		var c Checkpoint
-		if err = decodeSegmentRecord(b, &c); err != nil {
-			return nil, err
-		}
-		d := m.Head.Checkpoint
-		if c.Index != d.Index || c.Epoch != d.Epoch || c.Digest != d.Digest || c.Checksum != d.Checksum {
-			return nil, fmt.Errorf("%w: checkpoint descriptor", ErrCorruptLog)
-		}
-		s.head.Checkpoint = c
 	} else if m.CheckpointFile != "" {
 		return nil, fmt.Errorf("%w: unexpected checkpoint file", ErrCorruptLog)
 	}
@@ -300,6 +307,22 @@ func (s *segmentedLog) Load() (LogState, error) {
 	es, err := s.read(s.head.Checkpoint.Index+1, s.head.LastIndex+1)
 	c := s.head.Checkpoint
 	c.State = bytes.Clone(c.State)
+	if c.Streamed {
+		reader, e := s.openCheckpoint(c)
+		if e != nil {
+			return LogState{}, e
+		}
+		c.State, e = io.ReadAll(reader)
+		_ = reader.Close()
+		if e != nil {
+			return LogState{}, e
+		}
+		if StateChecksum(c.State) != c.Checksum {
+			return LogState{}, ErrCorruptLog
+		}
+		c.Streamed = false
+		c.Size = 0
+	}
 	return LogState{Metadata: s.head.Metadata, Checkpoint: c, Entries: es}, err
 }
 func (s *segmentedLog) closeActive() error {
@@ -516,9 +539,20 @@ func (s *segmentedLog) TruncateSuffix(last uint64) error {
 	s.head.LastIndex, s.head.LastEpoch, s.head.LastDigest = last, epoch, digest
 	return nil
 }
-func (s *segmentedLog) Install(state LogState) (err error) {
+func (s *segmentedLog) Install(state LogState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.install(state, nil)
+}
+func (s *segmentedLog) InstallStream(state LogState, reader io.Reader) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.install(state, reader)
+}
+func (s *segmentedLog) install(state LogState, reader io.Reader) (err error) {
+	if state.Checkpoint.Streamed && reader == nil {
+		return fmt.Errorf("checkpoint stream required")
+	}
 	if err = s.available(); err != nil {
 		return err
 	}
@@ -540,12 +574,38 @@ func (s *segmentedLog) Install(state LogState) (err error) {
 		if err != nil {
 			return err
 		}
-		b, err := segmentRecord(state.Checkpoint)
-		if err != nil {
-			return err
-		}
-		if err = atomicLogFile(s.options.Path, next.checkpointFile, b); err != nil {
-			return err
+		if state.Checkpoint.Streamed {
+			f, e := os.CreateTemp(s.options.Path, ".publish-*")
+			if e != nil {
+				return e
+			}
+			defer os.Remove(f.Name())
+			defer f.Close()
+			hash := sha256.New()
+			count, e := io.Copy(io.MultiWriter(f, hash), io.LimitReader(reader, state.Checkpoint.Size+1))
+			if e != nil {
+				return e
+			}
+			if count != state.Checkpoint.Size || hex.EncodeToString(hash.Sum(nil)) != state.Checkpoint.Checksum {
+				return fmt.Errorf("%w: checkpoint stream", ErrCorruptLog)
+			}
+			if err = f.Sync(); err != nil {
+				return err
+			}
+			if err = os.Rename(f.Name(), filepath.Join(s.options.Path, next.checkpointFile)); err != nil {
+				return err
+			}
+			if err = syncDirectory(s.options.Path); err != nil {
+				return err
+			}
+		} else {
+			b, e := segmentRecord(state.Checkpoint)
+			if e != nil {
+				return e
+			}
+			if err = atomicLogFile(s.options.Path, next.checkpointFile, b); err != nil {
+				return err
+			}
 		}
 	}
 	if err = next.append(state.Entries); err != nil {
@@ -603,3 +663,20 @@ func (s *segmentedLog) Close() error {
 }
 
 var _ IndexedLogStore = (*segmentedLog)(nil)
+
+func (s *segmentedLog) OpenCheckpoint(c Checkpoint) (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openCheckpoint(c)
+}
+func (s *segmentedLog) openCheckpoint(c Checkpoint) (io.ReadCloser, error) {
+	if err := s.available(); err != nil {
+		return nil, err
+	}
+	if !c.Streamed || c.Index != s.head.Checkpoint.Index || c.Epoch != s.head.Checkpoint.Epoch || c.Digest != s.head.Checkpoint.Digest || c.Checksum != s.head.Checkpoint.Checksum || c.Size != s.head.Checkpoint.Size {
+		return nil, ErrCompacted
+	}
+	return os.Open(filepath.Join(s.options.Path, s.checkpointFile))
+}
+
+var _ StreamLogStore = (*segmentedLog)(nil)

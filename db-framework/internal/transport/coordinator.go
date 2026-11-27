@@ -17,11 +17,19 @@ type Coordinator interface {
 	Transaction(context.Context, string) (core.Record, error)
 }
 type coordinatorReply struct {
-	Version int
-	Record  core.Record
-	Records []core.Record
-	Error   *core.Error
+	Version  int
+	Record   core.Record
+	Records  []core.Record
+	Error    *core.Error
+	Snapshot core.Snapshot
+	Result   core.Result
 }
+type snapshotCoordinator interface {
+	OpenReadSnapshot(context.Context, string) (core.Snapshot, error)
+	ReadSnapshot(context.Context, string, string, string) (core.Result, error)
+	CloseReadSnapshot(context.Context, string) error
+}
+type snapshotRequest struct{ ID, Shard, Key string }
 
 func registerCoordinator(mux *http.ServeMux, c Coordinator) {
 	mux.HandleFunc("/v1/transactions/{action}", func(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +40,24 @@ func registerCoordinator(mux *http.ServeMux, c Coordinator) {
 		reply := coordinatorReply{Version: 1}
 		var err error
 		switch r.Method + " " + r.PathValue("action") {
+		case "POST snapshot-open", "POST snapshot-read", "POST snapshot-close":
+			service, ok := c.(snapshotCoordinator)
+			if !ok {
+				err = core.E(core.Unsupported, "snapshot service unavailable")
+				break
+			}
+			var input snapshotRequest
+			if err = decode(w, r, &input); err != nil {
+				break
+			}
+			switch r.PathValue("action") {
+			case "snapshot-open":
+				reply.Snapshot, err = service.OpenReadSnapshot(r.Context(), input.ID)
+			case "snapshot-read":
+				reply.Result, err = service.ReadSnapshot(r.Context(), input.ID, input.Shard, input.Key)
+			case "snapshot-close":
+				err = service.CloseReadSnapshot(r.Context(), input.ID)
+			}
 		case "POST execute":
 			var request core.Request
 			if err = decode(w, r, &request); err != nil {
@@ -91,6 +117,18 @@ func (c *CoordinatorClient) Recover(ctx context.Context) ([]core.Record, error) 
 func (c *CoordinatorClient) Transaction(ctx context.Context, id string) (core.Record, error) {
 	reply, err := c.call(ctx, "GET", "status?id="+url.QueryEscape(id), nil)
 	return reply.Record, err
+}
+func (c *CoordinatorClient) OpenReadSnapshot(ctx context.Context, id string) (core.Snapshot, error) {
+	r, err := c.call(ctx, "POST", "snapshot-open", snapshotRequest{ID: id})
+	return r.Snapshot, err
+}
+func (c *CoordinatorClient) ReadSnapshot(ctx context.Context, id, shard, key string) (core.Result, error) {
+	r, err := c.call(ctx, "POST", "snapshot-read", snapshotRequest{ID: id, Shard: shard, Key: key})
+	return r.Result, err
+}
+func (c *CoordinatorClient) CloseReadSnapshot(ctx context.Context, id string) error {
+	_, err := c.call(ctx, "POST", "snapshot-close", snapshotRequest{ID: id})
+	return err
 }
 
 type roleChange struct {

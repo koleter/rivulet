@@ -3,10 +3,13 @@
 package replica
 
 import (
+	"bytes"
 	"context"
 	"dbplan/cluster"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"time"
 
 	r "dbplan/cluster/replication"
@@ -48,16 +51,35 @@ func (s engineStore) Save(b []byte) error {
 }
 func (s engineStore) Persistent() bool { return s.engine.Persistent() }
 
-type machine struct{ state *execution.Machine }
+type machine struct {
+	state  *execution.Machine
+	stored *execution.Stored
+	err    error
+}
 
-func (m *machine) Apply(b []byte) ([]byte, error) {
+func (m *machine) ApplyEntry(e r.Entry) ([]byte, error) { return m.apply(e.Data, e.LSN, e.Digest) }
+func (m *machine) Apply(b []byte) ([]byte, error)       { return m.apply(b, 0, "") }
+func (m *machine) apply(b []byte, index uint64, digest string) ([]byte, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
 	var command core.Command
 	if err := json.Unmarshal(b, &command); err != nil {
 		return nil, err
 	}
+	if m.stored != nil {
+		result, err := m.stored.ApplyAt(index, digest, command)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	}
 	return json.Marshal(m.state.Apply(command))
 }
 func (m *machine) Query(b []byte) ([]byte, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
 	var command core.Command
 	if err := json.Unmarshal(b, &command); err != nil {
 		return nil, err
@@ -65,13 +87,100 @@ func (m *machine) Query(b []byte) ([]byte, error) {
 	if !isRead(command.Op) {
 		return json.Marshal(core.Result{Error: core.E(core.Invalid, "read API only")})
 	}
+	if m.stored != nil {
+		result, err := m.stored.Apply(command)
+		if err != nil {
+			m.err = err
+			return nil, err
+		}
+		return json.Marshal(result)
+	}
 	return json.Marshal(m.state.Apply(command))
 }
-func (m *machine) Snapshot() ([]byte, error) { return m.state.Snapshot() }
-func (m *machine) Restore(b []byte) error    { return m.state.Restore(b) }
+func (m *machine) Failure() error { return m.err }
+func (m *machine) Snapshot() ([]byte, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.stored != nil {
+		return m.stored.Snapshot()
+	}
+	return m.state.Snapshot()
+}
+func (m *machine) ValidateSnapshot(b []byte) error {
+	if m.err != nil {
+		return m.err
+	}
+	if m.stored != nil {
+		return m.stored.ValidateSnapshot(b)
+	}
+	current, err := m.Snapshot()
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, b) {
+		return fmt.Errorf("snapshot state mismatch")
+	}
+	return nil
+}
+func (m *machine) Restore(b []byte) error {
+	if m.err != nil {
+		return m.err
+	}
+	if m.stored != nil {
+		return m.stored.Restore(b)
+	}
+	return m.state.Restore(b)
+}
+func (m *machine) WriteSnapshot(w io.Writer) error {
+	if m.err != nil {
+		return m.err
+	}
+	if m.stored != nil {
+		return m.stored.WriteSnapshot(w)
+	}
+	b, err := m.Snapshot()
+	if err == nil {
+		_, err = w.Write(b)
+	}
+	return err
+}
+func (m *machine) ReadSnapshot(r io.Reader) error {
+	if m.err != nil {
+		return m.err
+	}
+	if m.stored != nil {
+		return m.stored.ReadSnapshot(r)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	return m.Restore(b)
+}
+func (m *machine) Discard() error {
+	if m.stored != nil {
+		return m.stored.Discard()
+	}
+	return nil
+}
 func New(o Options) (*Node, error) {
 	if o.Engine == nil {
 		return nil, core.E(core.Invalid, "engine required")
+	}
+	if err := execution.ResetCache(o.Engine, o.Shard); err != nil {
+		return nil, err
+	}
+	var factoryErr error
+	factory := func() r.StateMachine {
+		if _, ok := o.Engine.(storage.RangeScanner); ok {
+			state, err := execution.NewStored(o.Engine, o.Shard)
+			if err != nil {
+				factoryErr = err
+			}
+			return &machine{stored: state, err: err}
+		}
+		return &machine{state: execution.NewMachine()}
 	}
 	log := o.LogStore
 	if log == nil {
@@ -81,7 +190,11 @@ func New(o Options) (*Node, error) {
 			return nil, err
 		}
 	}
-	n, err := r.New(r.Options{ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, CacheEntries: o.CacheEntries, CacheBytes: o.CacheBytes, Recovery: o.Recovery, CheckpointEntries: o.CheckpointEntries, MaxLogEntries: o.MaxLogEntries, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: func() r.StateMachine { return &machine{execution.NewMachine()} }, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
+	n, err := r.New(r.Options{ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, CacheEntries: o.CacheEntries, CacheBytes: o.CacheBytes, Recovery: o.Recovery, CheckpointEntries: o.CheckpointEntries, MaxLogEntries: o.MaxLogEntries, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: factory, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
+	if err == nil && factoryErr != nil {
+		_ = n.Close()
+		err = factoryErr
+	}
 	if err != nil {
 		_ = log.Close()
 		return nil, translate(err)
@@ -90,7 +203,7 @@ func New(o Options) (*Node, error) {
 }
 func isRead(op string) bool {
 	switch op {
-	case "get", "status", "pending", "branch_status":
+	case "get", "get_at", "snapshot_status", "snapshot_building", "status", "pending", "branch_status":
 		return true
 	}
 	return false

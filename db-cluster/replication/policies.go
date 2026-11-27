@@ -71,6 +71,7 @@ func (p Priority) Satisfied(_ []string, a map[string]Receipt, c Condition, l uin
 }
 
 type Receipt struct {
+	Streaming                             bool `json:",omitempty"`
 	ID                                    string
 	Group                                 string
 	Epoch, Base                           uint64

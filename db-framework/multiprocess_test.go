@@ -217,6 +217,10 @@ func TestMultiprocessTransactionsRecoveryAndOwnership(t *testing.T) {
 			if done, err := client.Execute(ctx, request("warmup")); err != nil || !done.Done {
 				t.Fatal("cross-process transaction", done, err)
 			}
+			stable, err := client.OpenSnapshot(ctx, "before-crash")
+			if err != nil {
+				t.Fatal("cross-process snapshot", err)
+			}
 			r := processRequest("crash-tx")
 			executionCtx, stopExecution := context.WithCancel(ctx)
 			defer stopExecution()
@@ -339,8 +343,25 @@ func TestMultiprocessTransactionsRecoveryAndOwnership(t *testing.T) {
 			if status, err = client.Transaction(ctx, r.ID); err != nil || !status.Done || status.State != terminal {
 				t.Fatal(status, err)
 			}
-			if done, err := client.Execute(ctx, request("after-recovery")); err != nil || !done.Done {
+			after := request("after-recovery")
+			for i := range after.Branches {
+				after.Branches[i].Mutations[0].Value = []byte("updated")
+			}
+			if done, err := client.Execute(ctx, after); err != nil || !done.Done {
 				t.Fatal("continued execution after recovery", done, err)
+			}
+			stable, err = client.OpenSnapshot(ctx, "before-crash")
+			if err != nil {
+				t.Fatal("snapshot reopen after process kill", err)
+			}
+			for _, b := range request("warmup").Branches {
+				old, err := stable.Read(ctx, b.Participant, b.Mutations[0].Key)
+				if err != nil || old.Error != nil || string(old.Cell.Value) != string(b.Mutations[0].Value) {
+					t.Fatal("snapshot version lost across process crash/recovery", old, err)
+				}
+			}
+			if err = stable.Close(ctx); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

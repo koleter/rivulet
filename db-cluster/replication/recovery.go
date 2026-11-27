@@ -24,11 +24,11 @@ func (i diskImage) metadata() LogMetadata {
 	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest}
 }
 func (i diskImage) logState() LogState {
-	return LogState{Metadata: i.metadata(), Checkpoint: Checkpoint{Index: i.Base, Epoch: i.BaseEpoch, Digest: i.BaseDigest, State: i.BaseState, Checksum: i.BaseChecksum}, Entries: i.Entries}
+	return LogState{Metadata: i.metadata(), Checkpoint: Checkpoint{Index: i.Base, Epoch: i.BaseEpoch, Digest: i.BaseDigest, State: i.BaseState, Checksum: i.BaseChecksum, Streamed: i.BaseStreamed, Size: i.BaseSize}, Entries: i.Entries}
 }
 func imageFromLog(s LogState) diskImage {
 	m, c := s.Metadata, s.Checkpoint
-	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, Entries: s.Entries}
+	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, BaseStreamed: c.Streamed, BaseSize: c.Size, Entries: s.Entries}
 }
 func imageDigest(i diskImage, index uint64) (string, bool) {
 	if index == i.Base {
@@ -63,6 +63,12 @@ func (n *Node) replay(i diskImage) (StateMachine, error) {
 		return nil, err
 	}
 	m := n.options.NewStateMachine()
+	success := false
+	defer func() {
+		if !success {
+			discardMachine(m)
+		}
+	}()
 	if m == nil {
 		return nil, fmt.Errorf("state-machine factory returned nil")
 	}
@@ -82,23 +88,30 @@ func (n *Node) replay(i diskImage) (StateMachine, error) {
 		if err := n.checkRecovery(start, uint64(len(i.Entries)), size); err != nil {
 			return nil, err
 		}
-		if _, err := m.Apply(bytes.Clone(i.Entries[p-i.Base].Data)); err != nil {
+		if _, err := applyEntry(m, i.Entries[p-i.Base]); err != nil {
 			return nil, fmt.Errorf("state replay: %w", err)
 		}
 	}
 	if i.State != nil {
-		expected, err := m.Snapshot()
-		if err != nil {
-			return nil, err
-		}
-		if !bytes.Equal(expected, i.State) {
-			return nil, E(Invalid, "snapshot state does not match committed log")
+		if verifier, ok := m.(interface{ ValidateSnapshot([]byte) error }); ok {
+			if err := verifier.ValidateSnapshot(i.State); err != nil {
+				return nil, err
+			}
+		} else {
+			expected, err := m.Snapshot()
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Equal(expected, i.State) {
+				return nil, E(Invalid, "snapshot state does not match committed log")
+			}
 		}
 	}
 	n.replayEntries, n.replayBytes = uint64(len(i.Entries)), size
 	if err := n.checkRecovery(start, n.replayEntries, n.replayBytes); err != nil {
 		return nil, err
 	}
+	success = true
 	return m, nil
 }
 func (n *Node) restore() error {
@@ -161,6 +174,7 @@ func (n *Node) restore() error {
 		if err != nil {
 			return err
 		}
+		discardMachine(n.machine)
 		n.machine = m
 	}
 	if n.options.SwitchRecovery != nil {
@@ -305,6 +319,12 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 	if err != nil {
 		return err
 	}
+	installed := false
+	defer func() {
+		if !installed {
+			discardMachine(m)
+		}
+	}()
 	next.ID = n.image.ID
 	next.Role = Follower
 	next.RejoinID = n.image.RejoinID
@@ -336,7 +356,9 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 		n.image.Entries = nil
 		n.clearCache()
 	}
+	discardMachine(n.machine)
 	n.machine = m
+	installed = true
 	n.persisted = n.last()
 	n.persistedMeta = next.metadata()
 	return nil
@@ -368,10 +390,6 @@ func (n *Node) Checkpoint(ctx context.Context) error {
 	if !n.ship(attempt, All{}, Applied{}, n.image.Commit) {
 		return E(Unavailable, "checkpoint requires all configured replicas to apply committed prefix")
 	}
-	state, err := n.machine.Snapshot()
-	if err != nil {
-		return err
-	}
 	next := n.image
 	index := next.Commit
 	entry, err := n.entry(index)
@@ -385,8 +403,19 @@ func (n *Node) Checkpoint(ctx context.Context) error {
 		return err
 	}
 	next.Base = index
+	if sm, ok := n.machine.(StreamMachine); ok {
+		if log, ok := n.options.LogStore.(StreamLogStore); ok {
+			return n.streamCheckpoint(ctx, next.logState(), sm, log)
+		}
+	}
+	state, err := n.machine.Snapshot()
+	if err != nil {
+		return err
+	}
 	next.BaseState = bytes.Clone(state)
 	next.BaseChecksum = StateChecksum(state)
+	next.BaseStreamed = false
+	next.BaseSize = 0
 	next.State = nil
 	next.Version = 3
 	if err = n.options.LogStore.Install(next.logState()); err != nil {

@@ -24,7 +24,7 @@ model.NewCatalog(CatalogOptions) 可直接注入 Options.Model / ClientOptions.M
 
 Get 读取默认模型；GetModel 进行指定模型的点读，插件需实现 model.Keyer。复杂查询由模型自己的规划器负责。直接使用 kv.Model 的既有键格式保留；显式启用 Catalog 使用新键空间，存量数据需要迁移。
 
-[模型目录示例](examples/modelcatalog/README.md) 可执行 go run ./examples/modelcatalog。示例使用两个 KV 绑定验证隔离和共同提交，不表示图、文档等模型或多引擎事务已经完成。当前没有持久系统目录、动态注册和全局一致快照。
+[模型目录示例](examples/modelcatalog/README.md) 可执行 go run ./examples/modelcatalog。示例使用两个 KV 绑定验证隔离和共同提交，不表示图、文档等模型或多引擎事务已经完成。当前没有持久系统目录或动态注册；新增 OpenSnapshot/ReadView 提供同一原生事务域中的跨分片一致点读。
 
 ## 运行与生成
 
@@ -83,7 +83,7 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 
 旧 dbplan/replication 导入改为 dbplan/cluster/replication，不再存在独立复制 go.mod。网络/快照继续使用 v3 镜像；默认引擎存储升级为 v4 并分页迁移 v3，旧 v2 镜像可一次性导入；旧 v1 仍需显式迁移。旧二进制不能读取升级后的引擎格式，当前不保证混合版本滚动升级。
 
-当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。本地 MVCC 仍为独立 API；分段 WAL、日志按需读取和恢复预算已实现，流式大快照、全局隔离、完整数据库协议和生产运维继续按后续项目推进。
+当前实现增量日志、按位置复制和保守检查点回收，注册表与 authority 仍要求单活。默认执行层已按记录存储用户数据、版本、锁、分支及决定，支持一致快照、点读认证写入、安全版本 GC，以及流式检查点/空副本引导；范围/谓词隔离、流式 fenced-rejoin、完整数据库协议和生产运维继续推进。见[存储化 MVCC 与快照](docs/11-stored-mvcc-and-snapshots.md)。
 
 已验证三个独立框架进程完成跨分片事务，在 PREPARE/持久提交决定后强杀协调或参与节点并恢复；也覆盖实际进程隔离后的远端受控切换、活动事务恢复互斥、回复丢失及 TLS。已增加持久拓扑、权威 epoch 校验和旧副本重新加入；完整数据库协议、在线成员重配和多活管理控制面尚待后续实现。详见[多进程运行与所有权](docs/07-multiprocess-runtime.md)及[增量日志与恢复](docs/06-incremental-log-and-recovery.md)。
 
@@ -100,3 +100,4 @@ Execute/Recover 由日志分片当前主节点承接，所有客户端共享服�
 - [拓扑元数据与故障副本重新加入](docs/08-topology-and-rejoin.md)
 - [统一多模型内核与实施边界](docs/09-unified-multimodel-kernel.md)
 - [日志按需读取、分段 WAL 与资源控制](docs/10-log-resource-control.md)
+- [存储化 MVCC、跨分片一致快照和流式检查点](docs/11-stored-mvcc-and-snapshots.md)

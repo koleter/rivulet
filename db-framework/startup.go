@@ -3,7 +3,9 @@ package framework
 import (
 	"context"
 	"dbplan/cluster"
+	"dbplan/cluster/replication"
 	"fmt"
+	"io"
 )
 
 // StartupPolicy controls how durable topology transitions affect process startup.
@@ -32,6 +34,14 @@ func (MaintenanceStartup) ParkRecovering() bool             { return true }
 type publishedReplica struct {
 	Replica
 	provider cluster.TopologyProvider
+}
+
+func (r *publishedReplica) SyncCheckpoint(ctx context.Context, f replication.CheckpointFrame, reader io.Reader) ([]replication.Receipt, error) {
+	target, ok := r.Replica.(replication.CheckpointPeer)
+	if !ok {
+		return nil, fmt.Errorf("checkpoint streaming unsupported")
+	}
+	return target.SyncCheckpoint(ctx, f, reader)
 }
 
 func (r *publishedReplica) ReleaseSwitch(ctx context.Context, ticket cluster.SwitchTicket) error {

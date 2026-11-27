@@ -1,15 +1,16 @@
 package replication
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 func (n *Node) receipt() Receipt {
 	digest, _ := n.digestAt(n.last())
 	r := Receipt{ID: n.image.ID, Group: n.image.Group, Epoch: n.image.Epoch, Base: n.image.Base, LastDigest: digest, Received: n.last(), Committed: n.persistedMeta.Commit, Applied: n.image.Commit}
+	_, r.Streaming = n.options.LogStore.(StreamLogStore)
 	if persistent(n.options) {
 		r.Durable = n.persisted
 	}
@@ -19,9 +20,10 @@ func (n *Node) receipt() Receipt {
 // shipPeer probes the actual receiver on every attempt. A lost response or a
 // restarted receiver cannot make a cached cursor silently skip missing records.
 type logSource struct {
-	image diskImage
-	last  uint64
-	read  func(uint64, uint64) ([]Entry, error)
+	image          diskImage
+	last           uint64
+	read           func(uint64, uint64) ([]Entry, error)
+	openCheckpoint func(Checkpoint) (io.ReadCloser, error)
 }
 
 func (s logSource) digestAt(index uint64) (string, bool) {
@@ -61,6 +63,32 @@ func shipPeer(ctx context.Context, peer Peer, source logSource, batchEntries, ba
 		checkpoint.Entries = nil
 		checkpoint.Commit = image.Base
 		checkpoint.State = image.BaseState
+		if image.BaseStreamed {
+			reader, e := source.openCheckpoint(image.logState().Checkpoint)
+			if e != nil {
+				return nil, e
+			}
+			if target, ok := peer.(CheckpointPeer); ok && r.Streaming {
+				probe, err = target.SyncCheckpoint(ctx, CheckpointFrame{Group: image.Group, Epoch: image.Epoch, Checkpoint: image.logState().Checkpoint}, reader)
+				_ = reader.Close()
+				if err != nil {
+					return nil, err
+				}
+				if len(probe) == 0 {
+					return nil, fmt.Errorf("empty checkpoint receipt")
+				}
+				r = probe[0]
+				goto checkpointReady
+			}
+			checkpoint.BaseState, e = io.ReadAll(reader)
+			_ = reader.Close()
+			if e != nil {
+				return nil, e
+			}
+			checkpoint.State = checkpoint.BaseState
+			checkpoint.BaseStreamed = false
+			checkpoint.BaseSize = 0
+		}
 		b, e := json.Marshal(checkpoint)
 		if e != nil {
 			return nil, e
@@ -74,6 +102,7 @@ func shipPeer(ctx context.Context, peer Peer, source logSource, batchEntries, ba
 		}
 		r = probe[0]
 	}
+checkpointReady:
 	for {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -141,6 +170,9 @@ func (n *Node) send(ctx context.Context) <-chan shipBatch {
 	// Application byte buffers and checkpoint buffers are never mutated in place.
 	image := n.image
 	source := logSource{image: image, last: n.last()}
+	if store, ok := n.options.LogStore.(StreamLogStore); ok {
+		source.openCheckpoint = store.OpenCheckpoint
+	}
 	if n.indexed {
 		source.read = n.options.LogStore.Read
 	} else {
@@ -262,7 +294,7 @@ func (n *Node) Sync(ctx context.Context, f Frame) ([]Receipt, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := n.machine.Apply(bytes.Clone(entry.Data)); err != nil {
+			if _, err := applyEntry(n.machine, entry); err != nil {
 				n.failed = err
 				return nil, E(InDoubt, "state machine apply failed: %v", err)
 			}

@@ -19,6 +19,23 @@ type StateMachine interface {
 }
 type MachineFactory func() StateMachine
 
+// PositionedStateMachine may atomically persist the application delta and its
+// log position. Startup must still honor the authoritative committed boundary.
+type PositionedStateMachine interface{ ApplyEntry(Entry) ([]byte, error) }
+type DisposableStateMachine interface{ Discard() error }
+
+func applyEntry(m StateMachine, e Entry) ([]byte, error) {
+	if p, ok := m.(PositionedStateMachine); ok {
+		return p.ApplyEntry(e)
+	}
+	return m.Apply(append([]byte(nil), e.Data...))
+}
+func discardMachine(m StateMachine) {
+	if d, ok := m.(DisposableStateMachine); ok {
+		_ = d.Discard()
+	}
+}
+
 // StateStore atomically replaces the complete replication image. One owner
 // uses each store. Persistent requires Save to cross a durability barrier.
 type StateStore = cluster.StateStore

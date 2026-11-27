@@ -89,6 +89,8 @@ type diskImage struct {
 	BaseDigest   string
 	BaseState    []byte
 	BaseChecksum string
+	BaseStreamed bool  `json:",omitempty"`
+	BaseSize     int64 `json:",omitempty"`
 }
 type Node struct {
 	mu                         sync.Mutex
@@ -197,6 +199,9 @@ func New(o Options) (*Node, error) {
 	return n, nil
 }
 func (n *Node) storageAvailable() error {
+	if health, ok := n.machine.(interface{ Failure() error }); ok && health.Failure() != nil {
+		n.failed = health.Failure()
+	}
 	if n.closed {
 		return E(Unavailable, "replica closed")
 	}
@@ -323,7 +328,7 @@ func (n *Node) commit(ctx context.Context) (Result, error) {
 		if err != nil {
 			return Result{}, E(InDoubt, "log read: %v", err)
 		}
-		data, err := n.machine.Apply(bytes.Clone(entry.Data))
+		data, err := applyEntry(n.machine, entry)
 		if err != nil {
 			n.failed = err
 			return Result{}, E(InDoubt, "state machine apply failed: %v", err)

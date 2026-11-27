@@ -146,20 +146,34 @@ func Digest(v any) string {
 func BranchID(id, participant string) string { return Digest([]string{id, participant}) }
 
 type Command struct {
-	Op       string   `json:"op"`
-	ID       string   `json:"id,omitempty"`
-	Key      string   `json:"key,omitempty"`
-	Branch   *Branch  `json:"branch,omitempty"`
-	Request  *Request `json:"request,omitempty"`
-	Decision State    `json:"decision,omitempty"`
+	Op       string            `json:"op"`
+	ID       string            `json:"id,omitempty"`
+	Key      string            `json:"key,omitempty"`
+	Branch   *Branch           `json:"branch,omitempty"`
+	Request  *Request          `json:"request,omitempty"`
+	Decision State             `json:"decision,omitempty"`
+	Version  uint64            `json:"version,omitempty"`
+	Cuts     map[string]uint64 `json:"cuts,omitempty"`
+	Limit    int               `json:"limit,omitempty"`
+}
+
+// Snapshot is a durable, coordinated consistent cut, not a wall-clock time.
+type Snapshot struct {
+	ID    string            `json:"id"`
+	Cuts  map[string]uint64 `json:"cuts,omitempty"`
+	State string            `json:"state"` // building, ready, closed
 }
 type Result struct {
-	Degraded bool     `json:"degraded,omitempty"`
-	Error    *Error   `json:"error,omitempty"`
-	Cell     *Cell    `json:"cell,omitempty"`
-	Record   *Record  `json:"record,omitempty"`
-	Records  []Record `json:"records,omitempty"`
-	State    State    `json:"state,omitempty"`
+	More     bool      `json:"more,omitempty"`
+	Degraded bool      `json:"degraded,omitempty"`
+	Error    *Error    `json:"error,omitempty"`
+	Cell     *Cell     `json:"cell,omitempty"`
+	Snapshot *Snapshot `json:"snapshot,omitempty"`
+	Version  uint64    `json:"version,omitempty"`
+	Count    int       `json:"count,omitempty"`
+	Record   *Record   `json:"record,omitempty"`
+	Records  []Record  `json:"records,omitempty"`
+	State    State     `json:"state,omitempty"`
 }
 
 // An execution transport error may mean a command committed but its reply was

@@ -3,9 +3,11 @@ package replica
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"sync"
 
 	r "dbplan/cluster/replication"
@@ -78,7 +80,7 @@ func openEngineLog(engine storage.Engine, shard string) (r.LogStore, error) {
 				return nil, fmt.Errorf("%w: %v", r.ErrCorruptLog, err)
 			}
 			d := s.head.Checkpoint
-			if c.Index != d.Index || c.Epoch != d.Epoch || c.Digest != d.Digest || c.Checksum != d.Checksum {
+			if c.Index != d.Index || c.Epoch != d.Epoch || c.Digest != d.Digest || c.Checksum != d.Checksum || c.Streamed != d.Streamed || c.Size != d.Size {
 				return nil, fmt.Errorf("%w: checkpoint manifest mismatch", r.ErrCorruptLog)
 			}
 			s.head.Checkpoint = c
@@ -192,6 +194,19 @@ func (s *engineLog) Load() (r.LogState, error) {
 	entries, err := s.read(s.head.Checkpoint.Index+1, s.head.LastIndex+1)
 	c := s.head.Checkpoint
 	c.State = bytes.Clone(c.State)
+	if c.Streamed {
+		reader, e := s.openCheckpoint(c)
+		if e != nil {
+			return r.LogState{}, e
+		}
+		c.State, e = io.ReadAll(reader)
+		_ = reader.Close()
+		if e != nil {
+			return r.LogState{}, e
+		}
+		c.Streamed = false
+		c.Size = 0
+	}
 	return r.LogState{Metadata: s.head.Metadata, Checkpoint: c, Entries: entries}, err
 }
 func (s *engineLog) Append(entries []r.Entry) error {
@@ -282,7 +297,10 @@ func (s *engineLog) TruncateSuffix(last uint64) error {
 	// Hidden suffix keys are safe after a crash and overwritten on later append.
 	return nil
 }
-func (s *engineLog) install(state r.LogState) (err error) {
+func (s *engineLog) install(state r.LogState, reader io.Reader) (err error) {
+	if state.Checkpoint.Streamed && reader == nil {
+		return fmt.Errorf("streamed checkpoint requires a reader")
+	}
 	if err := s.available(); err != nil {
 		return err
 	}
@@ -310,6 +328,37 @@ func (s *engineLog) install(state r.LogState) (err error) {
 	}
 	if err = s.write([]storage.Update{{Key: []byte(s.generationPrefix() + "checkpoint"), Value: checkpoint}}); err != nil {
 		return err
+	}
+	if state.Checkpoint.Streamed {
+		h := sha256.New()
+		remaining := state.Checkpoint.Size
+		for index := uint64(0); remaining > 0; index++ {
+			size := int64(64 << 10)
+			if size > remaining {
+				size = remaining
+			}
+			b := make([]byte, int(size))
+			if _, err = io.ReadFull(reader, b); err != nil {
+				return err
+			}
+			_, _ = h.Write(b)
+			value, e := encodeLogRecord(b)
+			if e != nil {
+				return e
+			}
+			if err = s.write([]storage.Update{{Key: []byte(fmt.Sprintf("%schunk/%016x", s.generationPrefix(), index)), Value: value}}); err != nil {
+				return err
+			}
+			remaining -= size
+		}
+		var extra [1]byte
+		n, e := reader.Read(extra[:])
+		if n != 0 || e != io.EOF {
+			return fmt.Errorf("invalid checkpoint stream boundary")
+		}
+		if hex.EncodeToString(h.Sum(nil)) != state.Checkpoint.Checksum {
+			return fmt.Errorf("%w: checkpoint stream hash", r.ErrCorruptLog)
+		}
 	}
 	for first := 0; first < len(state.Entries); {
 		end := first + 64
@@ -351,7 +400,7 @@ func (s *engineLog) install(state r.LogState) (err error) {
 func (s *engineLog) Install(state r.LogState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.install(state)
+	return s.install(state, nil)
 }
 func (s *engineLog) Sync() error      { s.mu.Lock(); defer s.mu.Unlock(); return s.available() }
 func (s *engineLog) Persistent() bool { return s.engine.Persistent() }

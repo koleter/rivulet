@@ -202,6 +202,10 @@ func Start(o ServerOptions) (*Server, error) {
 			return
 		}
 		switch action {
+		case "POST checkpoint-stream":
+			if err := receiveCheckpoint(w, r, n); err != nil {
+				fail(err)
+			}
 		case "POST command", "POST read":
 			var command core.Command
 			if err := decode(w, r, &command); err != nil {
