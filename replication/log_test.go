@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
 )
 
 func TestLogStoreRangeOwnershipAndCommittedTruncation(t *testing.T) {

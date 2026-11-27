@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	r "dbplan/rivulet/replication"
-	"dbplan/rivulet/replication/example/counter"
+	r "github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/replication/example/counter"
 )
 
 func segmented(t *testing.T, path string) r.LogStore {

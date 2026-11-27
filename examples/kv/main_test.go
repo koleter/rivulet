@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/rivulet/replication/example/kv"
-	"dbplan/rivulet/replication/httptransport"
+	"github.com/koleter/rivulet/replication/example/kv"
+	"github.com/koleter/rivulet/replication/httptransport"
 )
 
 func TestKVProcessHelper(t *testing.T) {

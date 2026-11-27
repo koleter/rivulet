@@ -2,7 +2,7 @@
 
 [中文](README.md) | [English](README.en.md)
 
-导入 `dbplan/rivulet/replication`，与 rivulet 共用 go.mod 和版本。提供非 Raft 的一主一从、一主多从、直接与级联复制；主权与旧主隔离由集群控制器及业务提供。
+导入 `github.com/koleter/rivulet/replication`，与 rivulet 共用 go.mod 和版本。提供非 Raft 的一主一从、一主多从、直接与级联复制；主权与旧主隔离由集群控制器及业务提供。
 
 ## 接口与实现
 
@@ -83,4 +83,4 @@ LogStore 路径使用 v3 检查点镜像，能读取并一次性导入旧 v2 镜
 
 旧 OpenFileLog 格式为版本 1，仍保留完整内存后缀并在检查点时整体替换。新增 OpenSegmentedLog 在独占目录使用分段数据、磁盘位置索引和版本 1 原子清单，Node 只保留有限缓存；小型段描述符随未回收段数增长。尚无恢复带宽限速、动态成员或跨进程控制权仲裁。旧 JSON HTTP 请求/响应仍有大小限制；新增 StreamMachine/StreamLogStore/CheckpointPeer 与 Probe.Streaming 支持流式检查点，默认框架 HTTP 已接入空副本引导，独立 httptransport 仍使用旧全量路径。所有数据持久性均依赖实际存储和 fsync/原子替换约定；不使用 Raft。
 
-完整参数、v4 引擎迁移及资源限制见[日志资源控制](../../db-framework/docs/10-log-resource-control.md)。分段示例可执行 `go run ./examples/segmented`（从 rivulet 目录）。
+资源预算、缓存和回收参数见[资源控制接口](resources.go)，持久日志实现见[segmented.go](segmented.go)。分段示例可执行 `go run ./examples/segmented`（从 rivulet 目录）。

@@ -2,10 +2,10 @@ package replication
 
 import (
 	"crypto/sha256"
-	"dbplan/rivulet"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 )
 
 // StateMachine must be deterministic and isolated per node. Apply failures are

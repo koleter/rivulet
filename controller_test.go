@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"dbplan/rivulet"
+	"github.com/koleter/rivulet"
 )
 
 type target struct{ state rivulet.Status }

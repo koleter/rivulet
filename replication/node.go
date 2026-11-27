@@ -5,8 +5,8 @@ package replication
 import (
 	"bytes"
 	"context"
-	"dbplan/rivulet"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"sync"
 	"time"
 )

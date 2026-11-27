@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	r "dbplan/rivulet/replication"
-	"dbplan/rivulet/replication/example/counter"
-	httpwire "dbplan/rivulet/replication/httptransport"
+	r "github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/replication/example/counter"
+	httpwire "github.com/koleter/rivulet/replication/httptransport"
 )
 
 type largeStreamMachine struct {

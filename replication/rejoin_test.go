@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	r "dbplan/rivulet/replication"
+	r "github.com/koleter/rivulet/replication"
 )
 
 func TestFencedRejoinPreservesCommittedStateAndRestoresStrictACK(t *testing.T) {

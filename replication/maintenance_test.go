@@ -2,9 +2,9 @@ package replication_test
 
 import (
 	"context"
-	"dbplan/rivulet"
-	r "dbplan/rivulet/replication"
-	"dbplan/rivulet/replication/example/counter"
+	"github.com/koleter/rivulet"
+	r "github.com/koleter/rivulet/replication"
+	"github.com/koleter/rivulet/replication/example/counter"
 	"path/filepath"
 	"testing"
 )

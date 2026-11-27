@@ -4,15 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"dbplan/rivulet"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
-	r "dbplan/rivulet/replication"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type archiveRequest struct {

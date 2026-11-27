@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	c "dbplan/rivulet"
+	c "github.com/koleter/rivulet"
 )
 
 func topology() c.Topology {

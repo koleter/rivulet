@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	r "dbplan/rivulet/replication"
+	r "github.com/koleter/rivulet/replication"
 )
 
 type Command struct {
