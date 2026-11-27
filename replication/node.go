@@ -1,0 +1,516 @@
+// Package replication implements fenced primary/replica log shipping. It has
+// no elections or consensus algorithm. Promotion requires external fencing.
+package replication
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"github.com/koleter/rivulet"
+	"sync"
+	"time"
+)
+
+type Role = rivulet.Role
+
+const (
+	Primary     = rivulet.Primary
+	Follower    = rivulet.Follower
+	Recovering  = rivulet.Recovering
+	Maintenance = rivulet.Maintenance
+)
+
+type Entry struct {
+	LSN, Epoch       uint64
+	Previous, Digest string
+	Data             []byte
+}
+type Frame struct {
+	Group          string
+	Epoch          uint64
+	Entries        []Entry
+	Commit         uint64
+	PreviousIndex  uint64
+	PreviousDigest string
+	Probe          bool
+	Snapshot       []byte
+}
+type Status = rivulet.Status
+
+type Peer interface {
+	Sync(context.Context, Frame) ([]Receipt, error)
+}
+type Options struct {
+	ID, Group         string
+	Epoch             uint64
+	Role              Role
+	RejoinID          string
+	SwitchRecovery    *rivulet.SwitchTicket
+	LogStore          LogStore // preferred incremental backend; Store is a legacy/migration source
+	BatchEntries      int
+	BatchBytes        int
+	CacheEntries      int // zero selects 128; negative disables the entry cache
+	CacheBytes        int // zero selects 4 MiB; negative disables the entry cache
+	Recovery          RecoveryBudget
+	CheckpointEntries uint64 // zero disables threshold-based Maintain checkpoints
+	MaxLogEntries     uint64 // zero is unlimited; primary appends stop until checkpoint frees space
+	Store             StateStore
+	NewStateMachine   MachineFactory
+	MaxPayload        int
+	Members           []string // all follower IDs, including cascading descendants
+	Downstream        []Peer   // direct links only; leaf followers have none
+	AckPolicy         AckPolicy
+	AckCondition      Condition
+	Timeout           time.Duration
+	TimeoutPolicy     TimeoutPolicy
+	Promotion         *PrimaryOptions
+	Configuration     *rivulet.ConfigurationTicket
+}
+type PrimaryOptions struct {
+	Members       []string
+	Downstream    []Peer
+	AckPolicy     AckPolicy
+	AckCondition  Condition
+	TimeoutPolicy TimeoutPolicy
+}
+type diskImage struct {
+	Maintenance                                                             MaintenanceState
+	Version                                                                 int
+	ID, Group                                                               string
+	Epoch                                                                   uint64
+	Role                                                                    Role
+	RejoinID                                                                string `json:",omitempty"`
+	RejoinCommit                                                            uint64 `json:",omitempty"`
+	RejoinDigest                                                            string `json:",omitempty"`
+	Entries                                                                 []Entry
+	Commit                                                                  uint64
+	State                                                                   []byte
+	Base                                                                    uint64
+	BaseEpoch                                                               uint64
+	BaseDigest                                                              string
+	BaseState                                                               []byte
+	BaseChecksum                                                            string
+	BaseStreamed                                                            bool   `json:",omitempty"`
+	BaseSize                                                                int64  `json:",omitempty"`
+	PendingConfiguration, ConfigurationID, ConfigurationDigest, RetentionID string `json:",omitempty"`
+	RetentionFloor                                                          uint64 `json:",omitempty"`
+	RestoredArchive                                                         string `json:",omitempty"`
+}
+type Node struct {
+	mu                         sync.Mutex
+	options                    Options
+	image                      diskImage
+	machine                    StateMachine
+	closed                     bool
+	failed                     error
+	persisted                  uint64
+	persistedMeta              LogMetadata
+	indexed                    bool
+	tail                       uint64
+	cache                      map[uint64]Entry
+	cacheOrder                 []uint64
+	cacheBytes                 int
+	replayEntries, replayBytes uint64
+}
+
+func New(o Options) (*Node, error) {
+	if o.ID == "" || o.Group == "" || o.Epoch == 0 || (o.Store == nil && o.LogStore == nil) || o.NewStateMachine == nil {
+		return nil, fmt.Errorf("id, group, epoch, log store (or legacy store) and state-machine factory required")
+	}
+	if o.Role != Primary && o.Role != Follower && o.Role != Recovering && o.Role != Maintenance {
+		return nil, fmt.Errorf("invalid role")
+	}
+	if o.Recovery.Timeout < 0 || (o.MaxLogEntries > 0 && o.CheckpointEntries > o.MaxLogEntries) {
+		return nil, fmt.Errorf("invalid recovery timeout or checkpoint threshold above log limit")
+	}
+	if o.AckPolicy == nil {
+		o.AckPolicy = Count(0)
+	}
+	if o.AckCondition == nil {
+		o.AckCondition = Received{}
+	}
+	if o.TimeoutPolicy == nil {
+		o.TimeoutPolicy = ReturnUnknown{}
+	}
+	if o.Timeout <= 0 {
+		o.Timeout = time.Second
+	}
+	o.Members = append([]string(nil), o.Members...)
+	o.Downstream = append([]Peer(nil), o.Downstream...)
+	seen := map[string]bool{}
+	for _, id := range o.Members {
+		if id == "" || id == o.ID || seen[id] {
+			return nil, fmt.Errorf("invalid replica membership")
+		}
+		seen[id] = true
+	}
+	if err := o.AckPolicy.Validate(o.Members); err != nil {
+		return nil, err
+	}
+	if o.TimeoutPolicy.Action() == FallbackAction {
+		if o.TimeoutPolicy.Fallback() == nil {
+			return nil, fmt.Errorf("fallback policy required")
+		}
+		if err := o.TimeoutPolicy.Fallback().Validate(o.Members); err != nil {
+			return nil, err
+		}
+	}
+	if o.AckCondition.NeedsDisk() && !persistent(o) {
+		return nil, fmt.Errorf("durable ACK requires persistent local engine")
+	}
+	if o.Role == Recovering && ((o.RejoinID == "" && o.Configuration == nil) || o.LogStore == nil) {
+		return nil, fmt.Errorf("recovering node needs operation ID and incremental log")
+	}
+	if o.Role == Maintenance && (o.SwitchRecovery == nil || o.LogStore == nil) {
+		return nil, fmt.Errorf("maintenance requires persisted switch ticket and incremental log")
+	}
+	if o.SwitchRecovery != nil {
+		if o.Role != Maintenance && o.Role != o.SwitchRecovery.Role {
+			return nil, fmt.Errorf("requested role differs from switch ticket")
+		}
+		if err := o.SwitchRecovery.Validate(); err != nil {
+			return nil, err
+		}
+		if o.SwitchRecovery.Node != o.ID || o.SwitchRecovery.Group != o.Group || o.SwitchRecovery.Epoch != o.Epoch {
+			return nil, fmt.Errorf("switch ticket identity mismatch")
+		}
+	}
+	n := &Node{options: o, machine: o.NewStateMachine(), image: diskImage{Version: 2, ID: o.ID, Group: o.Group, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID}}
+	if n.machine == nil {
+		return nil, fmt.Errorf("state-machine factory returned nil")
+	}
+	if n.options.MaxPayload <= 0 {
+		n.options.MaxPayload = 1024 * 1024
+	}
+	if n.options.BatchEntries <= 0 {
+		n.options.BatchEntries = 128
+	}
+	if n.options.BatchBytes <= 0 {
+		n.options.BatchBytes = 4 << 20
+	}
+	if n.options.CacheEntries == 0 {
+		n.options.CacheEntries = 128
+	}
+	if n.options.CacheBytes == 0 {
+		n.options.CacheBytes = 4 << 20
+	}
+	if err := n.restore(); err != nil {
+		return nil, err
+	}
+	if err := n.persist(); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+func (n *Node) storageAvailable() error {
+	if health, ok := n.machine.(interface{ Failure() error }); ok && health.Failure() != nil {
+		n.failed = health.Failure()
+	}
+	if n.closed {
+		return E(Unavailable, "replica closed")
+	}
+	if n.failed != nil {
+		return E(InDoubt, "replica requires restart after storage error: %v", n.failed)
+	}
+	return nil
+}
+
+func (n *Node) available() error {
+	if err := n.storageAvailable(); err != nil {
+		return err
+	}
+	if n.image.Role == Recovering || n.image.Role == Maintenance {
+		return E(Unavailable, "replica is quarantined for rejoin")
+	}
+	if n.image.PendingConfiguration != "" {
+		return E(Unavailable, "replica configuration publication pending")
+	}
+	return nil
+}
+
+// Execute appends opaque application bytes. Retrying an unknown outcome can
+// execute twice; applications encode an idempotency key in their own commands.
+func (n *Node) Execute(ctx context.Context, data []byte) (Result, error) {
+	return n.execute(ctx, data, 0)
+}
+
+// ExecuteAtEpoch rejects a stale coordinator under the same lock as the append.
+func (n *Node) ExecuteAtEpoch(ctx context.Context, data []byte, epoch uint64) (Result, error) {
+	if epoch == 0 {
+		return Result{}, E(Invalid, "epoch required")
+	}
+	return n.execute(ctx, data, epoch)
+}
+func (n *Node) execute(ctx context.Context, data []byte, epoch uint64) (Result, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if err := n.available(); err != nil {
+		return Result{}, err
+	}
+	if n.image.Role != Primary {
+		return Result{}, E(NotPrimary, "group %s is a follower", n.image.Group)
+	}
+	if epoch != 0 && epoch != n.image.Epoch {
+		return Result{}, E(NotPrimary, "coordinator epoch changed")
+	}
+	if len(data) > n.options.MaxPayload {
+		return Result{}, E(Invalid, "payload exceeds maximum")
+	}
+	if n.image.Commit < n.last() {
+		if _, err := n.commit(ctx); err != nil {
+			return Result{}, err
+		}
+	}
+	if n.last() == ^uint64(0)-1 || (n.options.MaxLogEntries > 0 && n.last()-n.image.Base >= n.options.MaxLogEntries) {
+		return Result{}, E(Unavailable, "retained log limit reached; checkpoint required")
+	}
+	previous, ok := n.digestAt(n.last())
+	if !ok {
+		return Result{}, E(InDoubt, "log tail unavailable")
+	}
+	entry := Entry{LSN: n.last() + 1, Epoch: n.image.Epoch, Previous: previous, Data: bytes.Clone(data)}
+	entry.Digest = entryDigest(entry)
+	n.appendEntries([]Entry{entry})
+	if err := n.persist(); err != nil {
+		return Result{}, E(InDoubt, "log persistence: %v", err)
+	}
+	return n.commit(ctx)
+}
+
+// Query is primary-only and observes the configured replication confirmation
+// barrier before invoking the application's side-effect-free query method.
+func (n *Node) Query(ctx context.Context, query []byte) (Result, error) {
+	return n.query(ctx, query, 0)
+}
+func (n *Node) QueryAtEpoch(ctx context.Context, query []byte, epoch uint64) (Result, error) {
+	if epoch == 0 {
+		return Result{}, E(Invalid, "epoch required")
+	}
+	return n.query(ctx, query, epoch)
+}
+func (n *Node) query(ctx context.Context, query []byte, epoch uint64) (Result, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if err := n.available(); err != nil {
+		return Result{}, err
+	}
+	if n.image.Role != Primary {
+		return Result{}, E(NotPrimary, "not primary")
+	}
+	if epoch != 0 && epoch != n.image.Epoch {
+		return Result{}, E(NotPrimary, "coordinator epoch changed")
+	}
+	if _, err := n.await(ctx, n.options.AckPolicy, n.options.AckCondition, n.image.Commit); err != nil {
+		return Result{}, err
+	}
+	data, err := n.machine.Query(bytes.Clone(query))
+	return Result{Data: bytes.Clone(data)}, err
+}
+func (n *Node) commit(ctx context.Context) (Result, error) {
+	target := n.last()
+	policy := n.options.AckPolicy
+	degraded := false
+	// Before publication Applied means received; durable conditions additionally
+	// require disk persistence of the appended intent. Applied is checked again
+	// after publication, when the commit record has been shipped.
+	pre := Condition(Received{})
+	if n.options.AckCondition.NeedsDisk() {
+		pre = appendedDurable{}
+	}
+	effective, err := n.await(ctx, policy, pre, target)
+	if err != nil {
+		return Result{}, err
+	}
+	degraded = effective.Name() != policy.Name()
+	policy = effective
+	var result Result
+	for n.image.Commit < target {
+		entry, err := n.entry(n.image.Commit + 1)
+		if err != nil {
+			return Result{}, E(InDoubt, "log read: %v", err)
+		}
+		data, err := applyEntry(n.machine, entry)
+		if err != nil {
+			n.failed = err
+			return Result{}, E(InDoubt, "state machine apply failed: %v", err)
+		}
+		result.Data = bytes.Clone(data)
+		n.image.Commit++
+	}
+	if err = n.persist(); err != nil {
+		return result, E(InDoubt, "local commit persistence: %v", err)
+	}
+	effective, err = n.await(ctx, policy, n.options.AckCondition, target)
+	if err != nil {
+		return result, err
+	}
+	result.Degraded = degraded || effective.Name() != n.options.AckPolicy.Name()
+	return result, nil
+}
+
+type appendedDurable struct{ Durable }
+
+func (appendedDurable) Met(a Receipt, l uint64) bool { return a.ID != "" && a.Durable >= l }
+func (n *Node) await(ctx context.Context, policy AckPolicy, condition Condition, target uint64) (AckPolicy, error) {
+	for {
+		if policy.Satisfied(n.options.Members, nil, condition, target) {
+			return policy, nil
+		}
+		attempt, cancel := context.WithTimeout(ctx, n.options.Timeout)
+		ok := n.ship(attempt, policy, condition, target)
+		cancel()
+		if ok {
+			return policy, nil
+		}
+		if ctx.Err() != nil {
+			return policy, E(InDoubt, "replication outcome unknown: %v", ctx.Err())
+		}
+		switch n.options.TimeoutPolicy.Action() {
+		case RetryAction:
+			if err := pause(ctx); err != nil {
+				return policy, E(InDoubt, "%v", err)
+			}
+		case FallbackAction:
+			policy = n.options.TimeoutPolicy.Fallback()
+			if policy == nil {
+				return policy, E(Invalid, "nil fallback")
+			}
+			if !n.shipOnce(ctx, policy, condition, target) {
+				return policy, E(InDoubt, "fallback replication incomplete")
+			}
+			return policy, nil
+		default:
+			return policy, E(InDoubt, "required follower confirmation not received")
+		}
+	}
+}
+func (n *Node) shipOnce(ctx context.Context, p AckPolicy, c Condition, l uint64) bool {
+	attempt, cancel := context.WithTimeout(ctx, n.options.Timeout)
+	defer cancel()
+	return n.ship(attempt, p, c, l)
+}
+
+// Flush ships committed records and pending intents, but never makes an
+// undecided local tail committed by itself. Call periodically for async mode.
+func (n *Node) Flush(ctx context.Context) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := n.available(); err != nil {
+		return err
+	}
+	if n.image.Role != Primary {
+		return E(NotPrimary, "not primary")
+	}
+	if len(n.options.Downstream) == 0 {
+		return nil
+	}
+	if !n.ship(ctx, All{}, Received{}, n.last()) {
+		return E(Unavailable, "not all replicas caught up")
+	}
+	return nil
+}
+func (n *Node) Status() Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r := n.receipt()
+	return Status{ID: n.image.ID, Group: n.image.Group, Role: n.image.Role, Epoch: n.image.Epoch, Last: r.Received, Received: r.Received, Durable: r.Durable, Applied: r.Applied, Checkpoint: n.image.Base, Committed: r.Committed, Persistent: persistent(n.options), Available: n.available() == nil, RejoinID: n.image.RejoinID, ControlReady: n.storageAvailable() == nil, ControlRole: n.image.Maintenance.ControlRole, SwitchID: n.image.Maintenance.ID, PendingConfiguration: n.image.PendingConfiguration, ConfigurationID: n.image.ConfigurationID, RetentionID: n.image.RetentionID}
+}
+func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if err := n.available(); err != nil {
+		return Result{}, err
+	}
+	if n.image.Role == Primary {
+		if _, err := n.await(ctx, n.options.AckPolicy, n.options.AckCondition, n.image.Commit); err != nil {
+			return Result{}, err
+		}
+	}
+	if n.image.Commit < minLSN {
+		return Result{}, E(Unavailable, "replica behind requested LSN")
+	}
+	data, err := n.machine.Query(bytes.Clone(query))
+	return Result{Data: bytes.Clone(data)}, err
+}
+
+// ChangeRole is low-level: the cluster controller must fence old writers and
+// prove the required committed prefix before calling it. No timeout election.
+func (n *Node) ChangeRole(epoch uint64, role Role, required uint64) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.image.Role == Maintenance {
+		return n.changeMaintenanceRole(epoch, role, required)
+	}
+	return n.changeRole(epoch, role, required)
+}
+func (n *Node) changeRole(epoch uint64, role Role, required uint64) error {
+	if n.image.PendingConfiguration != "" {
+		return E(Conflict, "configuration publication pending")
+	}
+	if err := n.storageAvailable(); err != nil {
+		return err
+	}
+	if n.image.Role == Recovering {
+		return E(Unavailable, "replica quarantined")
+	}
+	if epoch <= n.image.Epoch || n.image.Commit < required || (role != Primary && role != Follower) {
+		return E(Conflict, "unsafe role transition")
+	}
+	if role == Primary && n.image.Role != Primary {
+		o := n.options.Promotion
+		if o == nil || o.AckPolicy == nil || o.AckCondition == nil {
+			return E(Invalid, "promotion replication options required")
+		}
+		if err := o.AckPolicy.Validate(o.Members); err != nil {
+			return err
+		}
+		if o.AckCondition.NeedsDisk() && !persistent(n.options) {
+			return E(Invalid, "promotion requires durable engine")
+		}
+		n.options.Members = append([]string(nil), o.Members...)
+		n.options.Downstream = append([]Peer(nil), o.Downstream...)
+		n.options.AckPolicy = o.AckPolicy
+		n.options.AckCondition = o.AckCondition
+		if o.TimeoutPolicy != nil {
+			n.options.TimeoutPolicy = o.TimeoutPolicy
+		}
+	}
+	if n.indexed {
+		n.tail = n.image.Commit
+		n.image.Entries = nil
+		n.clearCache()
+	} else {
+		n.image.Entries = n.image.Entries[:n.image.Commit-n.image.Base]
+	}
+	n.image.Epoch = epoch
+	if n.image.Maintenance.ID != "" {
+		n.image.Maintenance.ControlRole = role
+		n.image.Role = Maintenance
+	} else {
+		n.image.Role = role
+	}
+	return n.persist()
+}
+func (n *Node) Close() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return nil
+	}
+	n.closed = true
+	if n.options.LogStore != nil {
+		return n.options.LogStore.Close()
+	}
+	return nil
+}
+
+var _ rivulet.Target = (*Node)(nil)
