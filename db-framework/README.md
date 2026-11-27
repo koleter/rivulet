@@ -8,6 +8,8 @@
 
 先看 [架构总览与迁移](docs/00-architecture.md)。
 
+现已提供配置化 [mysql-kv Profile](examples/mysql-kv/README.md)：内存/落盘与事务开关独立，使用 MySQL 协议执行固定 KV 表的 SQL 子集。运行 `go run ./cmd/dbplan serve -config examples/mysql-kv/memory-txn.json`；模块工厂、能力校验、兼容范围及故障恢复见[实现说明](docs/12-configurable-mysql-kv.md)。配置解析位于 Profile 装配层，核心继续接受 Go Options。
+
 ## 三个模块
 
 | 模块 | 职责 |
@@ -16,7 +18,7 @@
 | [db-cluster](../db-cluster/README.md) | 成员维护、受控切换、epoch，以及可选主从复制与 HTTP |
 | db-framework | 数据库 API、模型、策略和事务扩展；内部执行、适配、协调及 RPC；Options 组装与生成器 |
 
-两个库互不依赖，也不依赖框架。业务通过 Options/接口注入。框架不读取业务配置文件，当前不使用 Raft。
+两个库互不依赖，也不依赖框架。内核通过 Options/接口注入；可选 Profile 装配层将 JSON 转为模块工厂及 Options。当前不使用 Raft。
 
 ## 模型目录与原生事务
 

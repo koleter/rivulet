@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "profile": "mysql-kv",
+  "storage": {"mode": "disk", "module": "bolt", "path": "./.dbplan/mysql-kv"},
+  "transactions": {"enabled": true, "module": "native"},
+  "mysql": {"address": "127.0.0.1:3307", "user": "app", "password": "", "database": "app"}
+}

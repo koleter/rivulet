@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "profile": "mysql-kv",
+  "storage": {"mode": "memory"},
+  "transactions": {"enabled": true, "module": "native"},
+  "mysql": {"address": "127.0.0.1:3307", "user": "app", "password": "", "database": "app"}
+}

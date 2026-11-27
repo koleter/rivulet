@@ -164,16 +164,17 @@ type Snapshot struct {
 	State string            `json:"state"` // building, ready, closed
 }
 type Result struct {
-	More     bool      `json:"more,omitempty"`
-	Degraded bool      `json:"degraded,omitempty"`
-	Error    *Error    `json:"error,omitempty"`
-	Cell     *Cell     `json:"cell,omitempty"`
-	Snapshot *Snapshot `json:"snapshot,omitempty"`
-	Version  uint64    `json:"version,omitempty"`
-	Count    int       `json:"count,omitempty"`
-	Record   *Record   `json:"record,omitempty"`
-	Records  []Record  `json:"records,omitempty"`
-	State    State     `json:"state,omitempty"`
+	More      bool       `json:"more,omitempty"`
+	Degraded  bool       `json:"degraded,omitempty"`
+	Error     *Error     `json:"error,omitempty"`
+	Cell      *Cell      `json:"cell,omitempty"`
+	Snapshot  *Snapshot  `json:"snapshot,omitempty"`
+	Snapshots []Snapshot `json:"snapshots,omitempty"`
+	Version   uint64     `json:"version,omitempty"`
+	Count     int        `json:"count,omitempty"`
+	Record    *Record    `json:"record,omitempty"`
+	Records   []Record   `json:"records,omitempty"`
+	State     State      `json:"state,omitempty"`
 }
 
 // An execution transport error may mean a command committed but its reply was

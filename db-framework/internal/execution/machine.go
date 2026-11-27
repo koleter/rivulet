@@ -19,6 +19,7 @@ type image struct {
 	Locks    map[string]string       `json:"locks"`
 	Branches map[string]branchRecord `json:"branches"`
 	Journal  map[string]Record       `json:"journal"`
+	Direct   map[string]string       `json:"direct,omitempty"`
 }
 
 // Machine is a deterministic, memory-resident reference engine. Durability is
@@ -52,8 +53,50 @@ func (m *Machine) Apply(c Command) Result {
 func (m *Machine) apply(c Command) Result {
 	s := &m.data
 	switch c.Op {
+	case "direct":
+		if c.ID == "" || len(c.ID) > 128 || c.Branch == nil {
+			return Result{Error: E(Invalid, "direct ID and branch required")}
+		}
+		if err := ValidateBranch(*c.Branch); err != nil {
+			return Result{Error: err.(*Error)}
+		}
+		digest := Digest(c.Branch)
+		if previous, ok := s.Direct[c.ID]; ok {
+			if previous != digest {
+				return Result{Error: E(Mismatch, "direct ID reused")}
+			}
+			return Result{State: Committed}
+		}
+		for _, key := range append(checkKeys(c.Branch.Checks), mutationKeys(c.Branch.Mutations)...) {
+			if s.Locks[key] != "" {
+				return Result{Error: E(Conflict, "key is locked")}
+			}
+		}
+		for _, check := range c.Branch.Checks {
+			if s.Cells[check.Key].Revision != check.Revision {
+				return Result{Error: E(Conflict, "revision changed")}
+			}
+		}
+		if uint64(len(c.Branch.Mutations)) > ^uint64(0)-s.Revision {
+			return Result{Error: E(Unavailable, "revision exhausted")}
+		}
+		for _, op := range c.Branch.Mutations {
+			s.Revision++
+			cell := Cell{Value: op.Value, Revision: s.Revision, Exists: !op.Delete}
+			if op.Delete {
+				cell.Value = nil
+			}
+			s.Cells[op.Key] = cell
+		}
+		if s.Direct == nil {
+			s.Direct = map[string]string{}
+		}
+		s.Direct[c.ID] = digest
+		return Result{State: Committed}
 	case "snapshot_building":
 		return Result{Snapshot: &Snapshot{}}
+	case "active_snapshots":
+		return Result{}
 	case "snapshot_start", "snapshot_ready", "snapshot_close", "snapshot_status", "pin", "unpin", "get_at", "gc":
 		return Result{Error: E(Unsupported, "stored execution with RangeScanner is required")}
 	case "get":

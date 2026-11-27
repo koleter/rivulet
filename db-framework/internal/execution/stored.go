@@ -244,6 +244,52 @@ func (s *Stored) ApplyAt(index uint64, digest string, c Command) (Result, error)
 }
 func (s *Stored) apply(t *recordTxn, c Command) Result {
 	switch c.Op {
+	case "direct":
+		if c.ID == "" || len(c.ID) > 128 || c.Branch == nil {
+			return Result{Error: E(Invalid, "direct ID and branch required")}
+		}
+		if err := ValidateBranch(*c.Branch); err != nil {
+			return Result{Error: err.(*Error)}
+		}
+		digest := Digest(c.Branch)
+		var previous string
+		if t.get(recordKey("d", c.ID), &previous) {
+			if previous != digest {
+				return Result{Error: E(Mismatch, "direct ID reused")}
+			}
+			return Result{State: Committed}
+		}
+		if t.meta.Building != "" {
+			return Result{Error: E(InDoubt, "snapshot is building")}
+		}
+		for _, key := range append(checkKeys(c.Branch.Checks), mutationKeys(c.Branch.Mutations)...) {
+			var owner string
+			t.get(recordKey("l", key), &owner)
+			if owner != "" {
+				return Result{Error: E(Conflict, "key is locked")}
+			}
+		}
+		for _, check := range c.Branch.Checks {
+			var cell Cell
+			t.get(recordKey("c", check.Key), &cell)
+			if cell.Revision != check.Revision {
+				return Result{Error: E(Conflict, "revision changed")}
+			}
+		}
+		if uint64(len(c.Branch.Mutations)) > ^uint64(0)-t.meta.Revision {
+			return Result{Error: E(Unavailable, "revision exhausted")}
+		}
+		for _, op := range c.Branch.Mutations {
+			t.meta.Revision++
+			cell := Cell{Value: op.Value, Revision: t.meta.Revision, Exists: !op.Delete}
+			if op.Delete {
+				cell.Value = nil
+			}
+			t.put(recordKey("c", op.Key), cell)
+			t.put(versionKey(op.Key, cell.Revision), cell)
+		}
+		t.put(recordKey("d", c.ID), digest)
+		return Result{State: Committed}
 	case "get", "get_at":
 		if c.Key == "" {
 			return Result{Error: E(Invalid, "key required")}
@@ -450,6 +496,21 @@ func (s *Stored) apply(t *recordTxn, c Command) Result {
 		return Result{}
 	case "snapshot_building":
 		return Result{Snapshot: &Snapshot{ID: t.meta.Building, State: "building"}}
+	case "active_snapshots":
+		out := Result{}
+		for _, row := range t.page("q/", "", 129) {
+			key := strings.TrimPrefix(string(row.Key), s.prefix+"q/")
+			id, err := hex.DecodeString(key)
+			if err != nil {
+				t.err = ErrCorruptState
+				return Result{}
+			}
+			out.Snapshots = append(out.Snapshots, Snapshot{ID: string(id), State: "ready"})
+		}
+		if t.meta.Building != "" {
+			out.Snapshots = append(out.Snapshots, Snapshot{ID: t.meta.Building, State: "building"})
+		}
+		return out
 	case "snapshot_start", "snapshot_ready", "snapshot_close", "snapshot_status":
 		return s.snapshotCommand(t, c)
 	case "gc":

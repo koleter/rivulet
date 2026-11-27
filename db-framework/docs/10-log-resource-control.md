@@ -41,6 +41,8 @@ CheckpointEntries 不能大于非零 MaxLogEntries。预算耗尽返回可用 er
 
 框架现有维护循环调用 Node.Maintain，主节点继续执行 Flush，主从均可按阈值回收各自日志。独立复制库用户自行在维护循环调用 Maintain(ctx)；库不隐式启动维护 goroutine。后台失败不改变此前 Execute 的成功结果。Checkpoint/阈值回收始终要求全部已配置后代 Applied，不使用 Degrade，离线副本会阻止回收。达到 MaxLogEntries 后，可在副本恢复并安全检查点后重试原请求 ID。
 
+本地流式检查点在准备期间检查 context；完整快照交给日志存储安装后，会完成该次发布，即使维护期限随后到期。不会把 context 取消注入本地安装读取器中，避免发布中途取消将健康节点标为存储故障。该阶段可超过 context 期限，实际存储错误仍令节点停止服务并等待重启恢复。
+
 Node.Resources() 提供 Indexed、CachedEntries、CachedBytes、ReplayEntries、ReplayBytes 和 RetainedEntries。缓存字节按负载、摘要长度及每条 64 字节固定费用计数，属于缓存计费值，不是进程 RSS；map、分配器和存储引擎开销另计。条数上限同时约束这些条目相关的固定开销。
 
 ## 默认引擎的发布与迁移

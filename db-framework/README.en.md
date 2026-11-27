@@ -8,6 +8,8 @@ The main direction is a **unified multi-model distributed database kernel**. Mod
 
 Start with the [architecture and migration overview](docs/00-architecture.md) (Chinese).
 
+A configurable [mysql-kv profile](examples/mysql-kv/README.en.md) now independently selects memory/disk storage and transactions, exposing a bounded point-key SQL subset through MySQL. Run `go run ./cmd/dbplan serve -config examples/mysql-kv/memory-txn.json`. The profile layer resolves registered factories and validates capability dependencies; the kernel still accepts Go Options. See the [implementation boundaries](docs/12-configurable-mysql-kv.md) (Chinese).
+
 ## Three modules
 
 | Module | Responsibility |
@@ -16,7 +18,7 @@ Start with the [architecture and migration overview](docs/00-architecture.md) (C
 | [db-cluster](../db-cluster/README.en.md) | Membership maintenance, controlled failover, epochs, and optional primary/replica replication with HTTP transport |
 | db-framework | Database APIs, models, policies, and transaction extensions; internal execution, adaptation, coordination, and RPC; assembly through Options and project generation |
 
-The two libraries depend on neither each other nor the framework. Applications inject Options and interfaces. The framework does not read application configuration files and currently does not use Raft.
+The two libraries depend on neither each other nor the framework. The kernel accepts Options and interfaces; the optional profile layer translates JSON into registered factories and Options. The framework currently does not use Raft.
 
 ## Model catalog and native transactions
 

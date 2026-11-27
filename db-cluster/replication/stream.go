@@ -115,7 +115,14 @@ func (n *Node) streamCheckpoint(ctx context.Context, state LogState, sm StreamMa
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if err = log.InstallStream(state, contextReader{ctx: ctx, r: f}); err != nil {
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	// The complete local snapshot is already staged and verified. Once storage
+	// installation starts, finish its publication boundary even if a maintenance
+	// deadline expires. Injecting cancellation into the reader midway can leave
+	// a backend partially installed and force an otherwise healthy node offline.
+	if err = log.InstallStream(state, f); err != nil {
 		n.failed = err
 		return err
 	}

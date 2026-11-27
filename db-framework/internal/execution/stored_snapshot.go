@@ -134,6 +134,14 @@ func (s *Stored) Restore(b []byte) error {
 			}
 		}
 	}
+	for key, digest := range old.Direct {
+		t.put(recordKey("d", key), digest)
+		if len(t.updates) >= 64 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
 	for key, r := range old.Journal {
 		t.put(recordKey("j", key), r)
 		if !r.Done {
@@ -220,7 +228,7 @@ func validRecordKey(key string) bool {
 	if key == "m" {
 		return true
 	}
-	if len(key) < 3 || key[1] != '/' || !strings.Contains("cvlbjpqs", key[:1]) {
+	if len(key) < 3 || key[1] != '/' || !strings.Contains("cvlbjpqsd", key[:1]) {
 		return false
 	}
 	parts := strings.Split(key[2:], "/")
@@ -270,7 +278,7 @@ func (s *Stored) ValidateSnapshot(b []byte) error {
 	t := &recordTxn{s: s, updates: map[string]storage.Update{}}
 	t.get("m", &t.meta)
 	i.Revision = t.meta.Revision
-	for _, kind := range []string{"c", "l", "b", "j"} {
+	for _, kind := range []string{"c", "l", "b", "j", "d"} {
 		after := ""
 		for {
 			rows := t.page(kind+"/", after, 64)
@@ -284,6 +292,15 @@ func (s *Stored) ValidateSnapshot(b []byte) error {
 					return err
 				}
 				switch kind {
+				case "d":
+					var v string
+					if err = decodeStored(p.Value, &v); err != nil {
+						return err
+					}
+					if i.Direct == nil {
+						i.Direct = map[string]string{}
+					}
+					i.Direct[string(key)] = v
 				case "c":
 					var v Cell
 					if err = decodeStored(p.Value, &v); err != nil {

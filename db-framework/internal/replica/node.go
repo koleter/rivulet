@@ -203,7 +203,7 @@ func New(o Options) (*Node, error) {
 }
 func isRead(op string) bool {
 	switch op {
-	case "get", "get_at", "snapshot_status", "snapshot_building", "status", "pending", "branch_status":
+	case "get", "get_at", "snapshot_status", "snapshot_building", "active_snapshots", "status", "pending", "branch_status":
 		return true
 	}
 	return false
