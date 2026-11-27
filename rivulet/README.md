@@ -4,6 +4,14 @@
 
 Rivulet（溪流）是一个独立 Go 模块，提供成员维护、受控切换和可选的主从复制。仅依赖标准库，不依赖数据库框架或存储库。所有选项通过 Options 或接口传入，不读取业务配置文件。
 
+## Go 版本
+
+最低支持 **Go 1.22**，`go.mod` 声明 `go 1.22.0`。HTTP 复制接口使用该版本新增的 `net/http` 通配路由和 `Request.PathValue`，因此现有实现不能直接声明更低版本。[Go 1.22 官方说明](https://go.dev/doc/go1.22#enhanced_routing_patterns)
+
+该版本要求适用于独立的 Rivulet 模块；`db-framework` 和联合工作区仍使用各自的 Go 1.25 要求。`go.mod` 声明的是最低要求，使用更新的 Go 工具链也可以构建。
+
+已使用 Go 1.22.12、Go 1.23.0、Go 1.25.11 验证 `go test -race ./...` 和 `go vet ./...`。
+
 ## 包与职责
 
 | 导入路径 | 职责 |
@@ -47,9 +55,10 @@ ManagedFailover 也支持 Maintenance 控制目标：SwitchTicket 绑定同一�
 在本模块目录执行：
 
 ```sh
-go test -race ./...
-go run ./examples/workers
-go run ./examples/counter
+GOWORK=off go test -race ./...
+GOWORK=off go vet ./...
+GOWORK=off go run ./examples/workers
+GOWORK=off go run ./examples/counter
 ```
 
 workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多进程 KV 示例](examples/kv/README.md)，每个进程承载多个主从交错的分片。集成测试直接使用根包控制器提升复制 Node 后继续写入，无需数据库框架。

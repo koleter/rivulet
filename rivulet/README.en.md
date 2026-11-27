@@ -4,6 +4,14 @@
 
 Rivulet is an independent Go module for membership maintenance, controlled failover, and optional primary/replica replication. It depends only on the Go standard library, with no dependency on the database framework or storage library. All settings are supplied through Options or interfaces; no application configuration files are read.
 
+## Go version
+
+The minimum supported version is **Go 1.22**, declared as `go 1.22.0` in go.mod. The HTTP replication transport uses wildcard routing and `Request.PathValue`, introduced in that release. The existing implementation therefore requires Go 1.22. See the [official release notes](https://go.dev/doc/go1.22#enhanced_routing_patterns).
+
+This minimum applies to the standalone Rivulet module. `db-framework` and the combined workspace retain their Go 1.25 requirements. A newer Go toolchain can also build Rivulet.
+
+Validated with Go 1.22.12, Go 1.23.0 and Go 1.25.11 using `go test -race ./...` and `go vet ./...`.
+
 ## Packages and responsibilities
 
 | Import path | Responsibility |
@@ -47,9 +55,10 @@ ManagedFailover also supports Maintenance targets: SwitchTicket binds a single s
 Run from this module's directory:
 
 ```sh
-go test -race ./...
-go run ./examples/workers
-go run ./examples/counter
+GOWORK=off go test -race ./...
+GOWORK=off go vet ./...
+GOWORK=off go run ./examples/workers
+GOWORK=off go run ./examples/counter
 ```
 
 The workers example demonstrates membership maintenance. The counter example runs one primary and two replicas over real TCP connections. The [multiprocess KV example](examples/kv/README.en.md) hosts multiple shards with interleaved roles in each process. Integration tests use the root controller to promote a replication Node and continue writing without the database framework.
