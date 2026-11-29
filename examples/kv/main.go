@@ -1,5 +1,5 @@
 // Command kv is a multi-process sharded key-value service built on the
-// replication package and its optional HTTP transport.
+// replication package and its optional TCP transport.
 //
 // Each "serve" process hosts every configured shard on one physical node: it
 // is the primary for the shards assigned to it (-primaries) and a follower
@@ -12,7 +12,7 @@
 // The same binary doubles as the client: put/delete/get/result data
 // operations (mutations carry an idempotency -request ID; reads accept a
 // minimum applied position) plus status, checkpoint and flush management
-// actions, all issued through the replication HTTP API.
+// actions, all issued through the replication TCP API.
 //
 // An application assembles Options from flags; the libraries read no config.
 // See README.md in this directory for multi-process walkthroughs.
@@ -20,11 +20,15 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -36,15 +40,16 @@ import (
 	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/kv"
-	"github.com/koleter/rivulet/replication/httptransport"
+	"github.com/koleter/rivulet/replication/tcptransport"
 )
 
 // Options is the assembled configuration for one serve process.
 type Options struct {
-	ID, Address, Directory string            // node ID, HTTP listen address, WAL directory (empty = memory only)
+	ID, Address, Directory string            // node ID, TCP listen address, WAL directory (empty = memory only)
 	Peers                  map[string]string // node ID -> replication URL of every process
 	Primaries              map[string]string // shard -> node ID that leads it
 	AckCount               int               // follower ACKs required on shards this node leads
+	TLSConfig              *tls.Config       // nil = plaintext; normally require mutual TLS
 }
 
 // pairs parses "k=v,k=v" into a map, rejecting empty or duplicate keys.
@@ -63,7 +68,7 @@ func pairs(s string) (map[string]string, error) {
 	return out, nil
 }
 
-// serve hosts every shard on this node, starts the replication HTTP server,
+// serve hosts every shard on this node, starts the replication TCP server,
 // announces itself on stdout, and flushes primary batches until shutdown.
 func serve(ctx context.Context, o Options) error {
 	if o.ID == "" || len(o.Primaries) == 0 {
@@ -72,6 +77,25 @@ func serve(ctx context.Context, o Options) error {
 	if _, ok := o.Peers[o.ID]; !ok {
 		return fmt.Errorf("peers must include this node")
 	}
+	scheme := "tcp"
+	if o.TLSConfig != nil {
+		scheme = "tls"
+	}
+	for _, endpoint := range o.Peers {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != scheme || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("all peers must use %s://host:port", scheme)
+		}
+		if _, _, err = net.SplitHostPort(u.Host); err != nil {
+			return err
+		}
+	}
+	var clients []*tcptransport.Client
+	defer func() {
+		for _, client := range clients {
+			_ = client.Close()
+		}
+	}()
 	var ids []string
 	for id := range o.Peers {
 		ids = append(ids, id)
@@ -109,7 +133,9 @@ func serve(ctx context.Context, o Options) error {
 			for _, id := range ids {
 				if id != o.ID {
 					members = append(members, id)
-					peers = append(peers, httptransport.NewClient(httptransport.ClientOptions{URLs: []string{o.Peers[id]}, Group: group}))
+					client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{o.Peers[id]}, Group: group, TLSConfig: o.TLSConfig})
+					clients = append(clients, client)
+					peers = append(peers, client)
 				}
 			}
 		}
@@ -120,7 +146,7 @@ func serve(ctx context.Context, o Options) error {
 		}
 		groups[group] = n
 	}
-	server, err := httptransport.Start(httptransport.ServerOptions{Address: o.Address, Groups: groups})
+	server, err := tcptransport.Start(tcptransport.ServerOptions{Address: o.Address, Groups: groups, TLSConfig: o.TLSConfig})
 	if err != nil {
 		return err
 	}
@@ -158,16 +184,35 @@ func run() error {
 	node := flag.String("node", "n1", "physical node ID")
 	listen := flag.String("listen", "127.0.0.1:7101", "server address")
 	dir := flag.String("dir", "", "data directory; empty selects nonpersistent memory")
-	peersText := flag.String("peers", "n1=http://127.0.0.1:7101", "all node IDs and URLs")
+	peersText := flag.String("peers", "", "all node IDs and tcp:// or tls:// URLs; defaults to local n1")
 	primariesText := flag.String("primaries", "a=n1", "shard-to-primary assignments; every node hosts all listed shards")
 	acks := flag.Int("acks", 0, "required follower ACKs on each local primary")
-	url := flag.String("url", "http://127.0.0.1:7101", "client endpoint")
+	endpoint := flag.String("url", "", "client tcp:// or tls:// endpoint; defaults to local port 7101")
+	ca := flag.String("tls-ca", "", "trusted CA PEM file; enables TLS")
+	cert := flag.String("tls-cert", "", "node or client certificate PEM file")
+	keyFile := flag.String("tls-key", "", "certificate private key PEM file")
+	serverName := flag.String("tls-server-name", "", "expected server DNS name; defaults to the endpoint host")
+	mutualTLS := flag.Bool("tls-client-auth", true, "require and verify client certificates on the server")
 	group := flag.String("group", "a", "client shard")
 	id := flag.String("request", "", "idempotency ID for mutations or result lookup")
 	key := flag.String("key", "", "KV key")
 	value := flag.String("value", "", "KV value")
 	min := flag.Uint64("min-lsn", 0, "minimum applied position for reads")
 	flag.Parse()
+	secure, err := loadTLS(*ca, *cert, *keyFile, *serverName, *action == "serve", *mutualTLS)
+	if err != nil {
+		return err
+	}
+	scheme := "tcp://"
+	if secure != nil {
+		scheme = "tls://"
+	}
+	if *peersText == "" {
+		*peersText = "n1=" + scheme + "127.0.0.1:7101"
+	}
+	if *endpoint == "" {
+		*endpoint = scheme + "127.0.0.1:7101"
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *action == "serve" {
@@ -179,9 +224,10 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		return serve(ctx, Options{ID: *node, Address: *listen, Directory: *dir, Peers: peers, Primaries: primaries, AckCount: *acks})
+		return serve(ctx, Options{ID: *node, Address: *listen, Directory: *dir, Peers: peers, Primaries: primaries, AckCount: *acks, TLSConfig: secure})
 	}
-	client := httptransport.NewClient(httptransport.ClientOptions{URLs: []string{*url}, Group: *group})
+	client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{*endpoint}, Group: *group, TLSConfig: secure})
+	defer client.Close()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var output any
@@ -229,6 +275,47 @@ func run() error {
 		return fmt.Errorf("unknown action %s", *action)
 	}
 	return json.NewEncoder(os.Stdout).Encode(output)
+}
+
+// loadTLS enables certificate verification with an explicit CA. Servers use
+// mutual authentication by default; clients may omit their identity for a
+// server configured with -tls-client-auth=false.
+func loadTLS(caFile, certFile, keyFile, serverName string, serving, mutual bool) (*tls.Config, error) {
+	if caFile == "" {
+		if certFile != "" || keyFile != "" || serverName != "" {
+			return nil, fmt.Errorf("tls-ca is required with TLS options")
+		}
+		return nil, nil
+	}
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("tls-ca contains no valid CA certificates")
+	}
+	config := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName}
+	if (certFile == "") != (keyFile == "") {
+		return nil, fmt.Errorf("tls-cert and tls-key must be provided together")
+	}
+	if certFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, err
+		}
+		config.Certificates = []tls.Certificate{cert}
+	}
+	if serving {
+		if len(config.Certificates) == 0 {
+			return nil, fmt.Errorf("TLS server requires tls-cert and tls-key")
+		}
+		if mutual {
+			config.ClientAuth = tls.RequireAndVerifyClientCert
+			config.ClientCAs = roots
+		}
+	}
+	return config, nil
 }
 func main() {
 	if err := run(); err != nil {

@@ -9,7 +9,7 @@ import (
 
 func TestBalancePreservesReplicaCountsPolicyAndInput(t *testing.T) {
 	topology := topology()
-	topology.Nodes["c"] = c.NodeInfo{ID: "c", Endpoint: "http://c"}
+	topology.Nodes["c"] = c.NodeInfo{ID: "c", Endpoint: "tcp://c"}
 	policy := c.ReplicationPolicy{Kind: "count", Count: 1, Condition: "durable"}
 	topology.Groups = map[string]c.GroupInfo{}
 	for _, id := range []string{"g1", "g2", "g3"} {

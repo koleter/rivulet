@@ -1,10 +1,10 @@
 // Command counter demonstrates one-primary/two-follower replication over real
-// TCP using the optional HTTP transport.
+// TCP using the optional TCP transport.
 //
 // It starts two follower Nodes ("f1" and "f2"), each exposing its replication
-// endpoint through an httptransport.Server, then creates a primary Node that
+// endpoint through an tcptransport.Server, then creates a primary Node that
 // streams commands downstream with the All ACK policy on the Applied
-// condition. Two idempotent Execute calls commit a total delta of 84, and the
+// condition. Two idempotent Execute calls commit a total delta of 42, and the
 // final counter value is read from every node to show that all replicas
 // converged to the same committed state.
 //
@@ -24,7 +24,7 @@ import (
 	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/counter"
-	"github.com/koleter/rivulet/replication/httptransport"
+	"github.com/koleter/rivulet/replication/tcptransport"
 )
 
 func main() {
@@ -39,9 +39,13 @@ func main() {
 func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var servers []*httptransport.Server
+	var servers []*tcptransport.Server
+	var clients []*tcptransport.Client
 	var nodes []*r.Node
 	defer func() {
+		for _, client := range clients {
+			_ = client.Close()
+		}
 		for _, s := range servers {
 			_ = s.Close(context.Background())
 		}
@@ -60,12 +64,14 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		server, err := httptransport.Start(httptransport.ServerOptions{Listener: listener, Groups: map[string]*r.Node{"counter": n}})
+		server, err := tcptransport.Start(tcptransport.ServerOptions{Listener: listener, Groups: map[string]*r.Node{"counter": n}})
 		if err != nil {
 			return err
 		}
 		servers = append(servers, server)
-		peers = append(peers, httptransport.NewClient(httptransport.ClientOptions{URLs: []string{server.URL()}, Group: "counter"}))
+		client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{server.URL()}, Group: "counter"})
+		clients = append(clients, client)
+		peers = append(peers, client)
 	}
 	primary, err := r.New(r.Options{ID: "primary", Group: "counter", Epoch: 1, Role: rivulet.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New, Members: []string{"f1", "f2"}, Downstream: peers, AckPolicy: r.All{}, AckCondition: r.Applied{}})
 	if err != nil {

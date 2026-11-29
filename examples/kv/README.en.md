@@ -23,7 +23,7 @@ Run the command below in three terminals, replacing node, listen, and dir accord
 ```sh
 /tmp/dbplan-kv -node n1 -listen 127.0.0.1:7101 \
   -dir /tmp/dbplan-kv-data/n1 \
-  -peers 'n1=http://127.0.0.1:7101,n2=http://127.0.0.1:7102,n3=http://127.0.0.1:7103' \
+  -peers 'n1=tcp://127.0.0.1:7101,n2=tcp://127.0.0.1:7102,n3=tcp://127.0.0.1:7103' \
   -primaries 'a=n1,b=n2,c=n3' -acks 1
 ```
 
@@ -40,13 +40,36 @@ Every process hosts a/b/c; each shard has one primary and two replicas. File mod
 /tmp/dbplan-kv -action checkpoint -group a
 ```
 
-The default client endpoint is http://127.0.0.1:7101. For the b/c primaries, set url to the endpoints on ports 7102/7103. Replica reads may specify min-lsn. put/delete require request. Repeating the same command returns its original result; reusing an ID with a different command is an error.
+The default client endpoint is tcp://127.0.0.1:7101. For the b/c primaries, set url to the endpoints on ports 7102/7103. Replica reads may specify min-lsn. put/delete require request. Repeating the same command returns its original result; reusing an ID with a different command is an error.
 
 After a timeout, query or retry the original request. Known=false means only that the result is not currently visible; it may still commit later. Do not invent a new ID to repeat an operation with an unknown outcome.
 
 Record the node information printed at startup. Stop or kill a replica, then restart it using the same command, directory, and identity. Later writes or flush catch it up. checkpoint requires all configured replicas to be online and to apply the committed position; an offline replica blocks collection.
 
 This example has no automatic election. Stopping a primary stops primary writes to that shard; restarting it recovers service. Controller tests verify controlled failover. Applications still need actual fencing and commit evidence. Changing directories, roles, or epochs does not replace fencing.
+
+## TLS and mutual authentication
+
+The service and node replication use the same TCP transport. Prepare a trusted CA file `ca.crt`, a separate identity for each node with SANs matching endpoint hosts/IPs and serverAuth/clientAuth usages, and a client certificate with clientAuth usage. The names below refer to your own files; the repository contains no private keys.
+
+Start a single-node mTLS demo in memory:
+
+```sh
+/tmp/dbplan-kv -node n1 -listen 127.0.0.1:7101 \
+  -tls-ca ca.crt -tls-cert n1.crt -tls-key n1.key
+```
+
+Use a client identity from another terminal:
+
+```sh
+/tmp/dbplan-kv -action put -group a -request order-1 -key hello -value world \
+  -url tls://127.0.0.1:7101 \
+  -tls-ca ca.crt -tls-cert client.crt -tls-key client.key
+```
+
+For three nodes, change all peers to `tls://` and pass each process its own tls-ca/tls-cert/tls-key flags. Setting tls-ca makes omitted peers/url default to local `tls://127.0.0.1:7101`; explicitly supplied plaintext addresses are rejected. Mutual authentication is the default. To verify only the server, pass `-tls-client-auth=false` to the server; external clients can then provide only tls-ca. tls-server-name overrides the expected server DNS name, otherwise derived from the endpoint host, without disabling verification.
+
+Ordinary requests use a connection pool and a 3s transport timeout. Network errors never automatically replay writes; query or retry the original request ID. The HTTP API has been removed; endpoints must use tcp:// or tls://.
 
 ## Automated acceptance
 
@@ -55,3 +78,5 @@ go test -race ./examples/kv ./replication/...
 ```
 
 Tests start three independent operating-system processes and verify interleaved shards, writes while a replica is offline, catch-up, killing/restarting all processes, idempotency-result recovery, and followers refusing to promote themselves.
+
+`go test ./examples/kv -run 'TestKVProcessesTCPAndMTLS|TestLoadTLSValidation'` independently verifies TCP/mTLS replication and certificate flags without file durability. Existing directory fsync operations return Access is denied on Windows; durable acceptance needs an environment supporting directory fsync. Race detection additionally requires a working C compiler.

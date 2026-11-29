@@ -15,7 +15,7 @@ import (
 
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/counter"
-	httpwire "github.com/koleter/rivulet/replication/httptransport"
+	tcpwire "github.com/koleter/rivulet/replication/tcptransport"
 )
 
 type largeStreamMachine struct {
@@ -84,18 +84,20 @@ func TestRecoveryArchivesStreamBeyondLegacyLimitAndPreserveQuarantine(t *testing
 	if _, err := source.Execute(ctx, payload("one", 7)); err != nil {
 		t.Fatal(err)
 	}
-	server, err := httpwire.Start(httpwire.ServerOptions{Groups: map[string]*r.Node{"g": source}, AllowRejoin: true})
+	server, err := tcpwire.Start(tcpwire.ServerOptions{Groups: map[string]*r.Node{"g": source}, AllowRejoin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer server.Close(context.Background())
-	targetServer, err := httpwire.Start(httpwire.ServerOptions{Groups: map[string]*r.Node{"g": target}, AllowRejoin: true})
+	targetServer, err := tcpwire.Start(tcpwire.ServerOptions{Groups: map[string]*r.Node{"g": target}, AllowRejoin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer targetServer.Close(context.Background())
-	client := httpwire.NewClient(httpwire.ClientOptions{URLs: []string{server.URL()}, Group: "g"})
-	targetClient := httpwire.NewClient(httpwire.ClientOptions{URLs: []string{targetServer.URL()}, Group: "g"})
+	client := tcpwire.NewClient(tcpwire.ClientOptions{URLs: []string{server.URL()}, Group: "g"})
+	defer client.Close()
+	targetClient := tcpwire.NewClient(tcpwire.ClientOptions{URLs: []string{targetServer.URL()}, Group: "g"})
+	defer targetClient.Close()
 	a, err := target.RejoinAnchor(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +108,7 @@ func TestRecoveryArchivesStreamBeyondLegacyLimitAndPreserveQuarantine(t *testing
 	}
 	defer reader.Close()
 	if archive.Checkpoint.Size <= 32<<20 {
-		t.Fatal("test archive does not exceed old HTTP limit")
+		t.Fatal("test archive does not exceed old TCP limit")
 	}
 	if err = targetClient.InstallRecoveryArchive(ctx, archive, reader, r.TransferOptions{MaxBytes: 50 << 20}); err != nil {
 		t.Fatal(err)
