@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"os"
 )
@@ -157,7 +158,7 @@ func (n *Node) SyncCheckpoint(ctx context.Context, frame CheckpointFrame, reader
 		return nil, err
 	}
 	c := frame.Checkpoint
-	if n.image.Role != Follower || frame.Group != n.image.Group || frame.Epoch != n.image.Epoch || !c.Streamed || c.State != nil || c.Size <= 0 || c.Size == int64(^uint64(0)>>1) || c.Index < n.image.Commit {
+	if n.image.Role != rivulet.Follower || frame.Group != n.image.Group || frame.Epoch != n.image.Epoch || !c.Streamed || c.State != nil || c.Size <= 0 || c.Size == int64(^uint64(0)>>1) || c.Index < n.image.Commit {
 		return nil, E(Conflict, "unsafe streamed checkpoint")
 	}
 	if n.image.Commit > 0 {

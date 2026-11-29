@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,9 +72,9 @@ func (p *observedPeer) set(n *r.Node, offline bool) {
 
 func TestIncrementalBatchesAndRestartedReceiver(t *testing.T) {
 	ctx := context.Background()
-	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower})
+	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower})
 	peer := &observedPeer{node: f}
-	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, Members: []string{"f"}, Downstream: []r.Peer{peer}, BatchEntries: 3})
+	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, Members: []string{"f"}, Downstream: []r.Peer{peer}, BatchEntries: 3})
 	for i := 0; i < 20; i++ {
 		if _, err := p.Execute(ctx, payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -115,7 +116,7 @@ func TestIncrementalBatchesAndRestartedReceiver(t *testing.T) {
 		t.Fatal(p.Status())
 	}
 	_ = f.Close()
-	f = walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower})
+	f = walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower})
 	peer.set(f, false)
 	if _, err := p.Execute(ctx, payload("after-reset", 1)); err != nil {
 		t.Fatal(err)
@@ -137,9 +138,9 @@ func TestIncrementalBatchesAndRestartedReceiver(t *testing.T) {
 func TestCheckpointBlocksOfflineReplicaAndRejectsStaleBackup(t *testing.T) {
 	ctx := context.Background()
 	log := r.NewMemoryLog()
-	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower, LogStore: log})
+	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: log})
 	peer := &observedPeer{node: f}
-	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, Members: []string{"f"}, Downstream: []r.Peer{peer}, AckPolicy: r.All{}, AckCondition: r.Applied{}})
+	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, Members: []string{"f"}, Downstream: []r.Peer{peer}, AckPolicy: r.All{}, AckCondition: r.Applied{}})
 	if _, err := p.Execute(ctx, payload("one", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestCheckpointBlocksOfflineReplicaAndRejectsStaleBackup(t *testing.T) {
 	if err = stale.Install(old); err != nil {
 		t.Fatal(err)
 	}
-	f = walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower, LogStore: stale})
+	f = walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: stale})
 	peer.set(f, false)
 	if err = p.Flush(ctx); err == nil {
 		t.Fatal("silently replaced unproven committed prefix")
@@ -174,10 +175,10 @@ func TestCheckpointBlocksOfflineReplicaAndRejectsStaleBackup(t *testing.T) {
 
 func TestCascadingIncrementalCatchup(t *testing.T) {
 	ctx := context.Background()
-	f2 := walNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: r.Follower})
+	f2 := walNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: rivulet.Follower})
 	leaf := &observedPeer{node: f2}
-	f1 := walNode(t, r.Options{ID: "f1", Group: "g", Epoch: 1, Role: r.Follower, Members: []string{"f2"}, Downstream: []r.Peer{leaf}, BatchEntries: 2})
-	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, Members: []string{"f1", "f2"}, Downstream: []r.Peer{f1}, AckPolicy: r.All{}, AckCondition: r.Applied{}, BatchEntries: 2})
+	f1 := walNode(t, r.Options{ID: "f1", Group: "g", Epoch: 1, Role: rivulet.Follower, Members: []string{"f2"}, Downstream: []r.Peer{leaf}, BatchEntries: 2})
+	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, Members: []string{"f1", "f2"}, Downstream: []r.Peer{f1}, AckPolicy: r.All{}, AckCondition: r.Applied{}, BatchEntries: 2})
 	for i := 0; i < 5; i++ {
 		if _, err := p.Execute(ctx, payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -186,7 +187,7 @@ func TestCascadingIncrementalCatchup(t *testing.T) {
 	if err := f1.Checkpoint(ctx); err != nil {
 		t.Fatal(err)
 	}
-	f2 = walNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: r.Follower})
+	f2 = walNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: rivulet.Follower})
 	leaf.set(f2, false)
 	if _, err := p.Execute(ctx, payload("next", 1)); err != nil {
 		t.Fatal(err)
@@ -204,7 +205,7 @@ func TestCascadingIncrementalCatchup(t *testing.T) {
 func TestFileLogGrowthRecoveryAndChecksums(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "g.wal")
 	ctx := context.Background()
-	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: openLog(t, path), AckCondition: r.Durable{}})
+	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: openLog(t, path), AckCondition: r.Durable{}})
 	for i := 0; i < 80; i++ {
 		if _, err := p.Execute(ctx, payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -241,7 +242,7 @@ func TestFileLogGrowthRecoveryAndChecksums(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	p = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: openLog(t, path)})
+	p = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: openLog(t, path)})
 	if value(t, p) != 81 || p.Status().Checkpoint != 81 {
 		t.Fatal("checkpoint recovery lost committed state")
 	}
@@ -295,7 +296,7 @@ func TestFailedWritesAndCheckpointPreserveRecoveryEvidence(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "g.wal")
 			log := &writeFaultLog{LogStore: openLog(t, path)}
-			n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log, AckCondition: r.Durable{}})
+			n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, AckCondition: r.Durable{}})
 			if _, err := n.Execute(context.Background(), payload("one", 2)); err != nil {
 				t.Fatal(err)
 			}
@@ -318,7 +319,7 @@ func TestFailedWritesAndCheckpointPreserveRecoveryEvidence(t *testing.T) {
 				t.Fatal("failed storage advertised unconfirmed durability/decision", status)
 			}
 			_ = n.Close()
-			n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: openLog(t, path)})
+			n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: openLog(t, path)})
 			if value(t, n) != 2 || n.Status().Checkpoint != 0 {
 				t.Fatal("failed write or checkpoint destroyed prior decision", n.Status())
 			}
@@ -335,7 +336,7 @@ func (s *failingLog) Sync() error {
 func TestStorageFailureNeverAcknowledgesDurableWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "g.wal")
 	log := &failingLog{LogStore: openLog(t, path)}
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log, AckCondition: r.Durable{}})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, AckCondition: r.Durable{}})
 	log.fail = true
 	if _, err := n.Execute(context.Background(), payload("uncertain", 1)); err == nil || n.Status().Available {
 		t.Fatal("disk failure acknowledged")
@@ -347,7 +348,7 @@ func TestStorageFailureNeverAcknowledgesDurableWrite(t *testing.T) {
 		t.Fatal("failed node accepted another write")
 	}
 	_ = n.Close()
-	n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: openLog(t, path)})
+	n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: openLog(t, path)})
 	if value(t, n) != 0 || n.Status().Last != 1 {
 		t.Fatal("uncommitted intent became visible")
 	}
@@ -374,7 +375,7 @@ func TestWALCrashHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
+	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +414,7 @@ func testAcknowledgedWALSurvivesProcessKill(t *testing.T, useSegments bool) {
 	}
 	_ = cmd.Wait()
 	log := openRecoveryLog(t, path, useSegments)
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log})
 	if value(t, n) != 9 {
 		t.Fatal("acknowledged write lost after SIGKILL")
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,9 +49,9 @@ func TestSegmentedBoundedReplicationRecoveryAndCheckpoint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "p")
 	store := segmented(t, path)
 	bounded := &boundedLog{IndexedLogStore: store.(r.IndexedLogStore), maxRead: 16}
-	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower, LogStore: segmented(t, filepath.Join(t.TempDir(), "f")), CacheEntries: 3, CacheBytes: 1024})
+	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: segmented(t, filepath.Join(t.TempDir(), "f")), CacheEntries: 3, CacheBytes: 1024})
 	peer := &observedPeer{node: f}
-	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: bounded, CacheEntries: 5, CacheBytes: 1500, BatchEntries: 4, BatchBytes: 60, Members: []string{"f"}, Downstream: []r.Peer{peer}})
+	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: bounded, CacheEntries: 5, CacheBytes: 1500, BatchEntries: 4, BatchBytes: 60, Members: []string{"f"}, Downstream: []r.Peer{peer}})
 	for i := 0; i < 120; i++ {
 		if _, err := p.Execute(ctx, payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -72,7 +73,7 @@ func TestSegmentedBoundedReplicationRecoveryAndCheckpoint(t *testing.T) {
 	}
 	_ = p.Close()
 	store = segmented(t, path)
-	p = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: &boundedLog{IndexedLogStore: store.(r.IndexedLogStore), maxRead: 16}, CacheEntries: 5, CacheBytes: 1500, BatchEntries: 4, Members: []string{"f"}, Downstream: []r.Peer{peer}})
+	p = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: &boundedLog{IndexedLogStore: store.(r.IndexedLogStore), maxRead: 16}, CacheEntries: 5, CacheBytes: 1500, BatchEntries: 4, Members: []string{"f"}, Downstream: []r.Peer{peer}})
 	if value(t, p) != 120 || p.Resources().ReplayEntries != 120 {
 		t.Fatal("streamed replay failed", p.Resources())
 	}
@@ -92,7 +93,7 @@ func TestSegmentedBoundedReplicationRecoveryAndCheckpoint(t *testing.T) {
 		t.Fatal("checkpoint left obsolete segments", files)
 	}
 	_ = p.Close()
-	p = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: segmented(t, path)})
+	p = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: segmented(t, path)})
 	if value(t, p) != 120 || p.Resources().ReplayEntries != 0 {
 		t.Fatal("checkpoint replay was not bounded", p.Resources())
 	}
@@ -106,7 +107,7 @@ func TestSegmentedBoundedReplicationRecoveryAndCheckpoint(t *testing.T) {
 
 func TestRecoveryBudgetPreservesLog(t *testing.T) {
 	path := t.TempDir()
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: segmented(t, path)})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: segmented(t, path)})
 	for i := 0; i < 8; i++ {
 		if _, err := n.Execute(context.Background(), payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -115,12 +116,12 @@ func TestRecoveryBudgetPreservesLog(t *testing.T) {
 	_ = n.Close()
 	for _, budget := range []r.RecoveryBudget{{MaxEntries: 3}, {MaxBytes: 1}, {Timeout: time.Nanosecond}} {
 		store := segmented(t, path)
-		if _, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: store, NewStateMachine: counter.New, Recovery: budget}); !errors.Is(err, r.ErrRecoveryBudget) {
+		if _, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New, Recovery: budget}); !errors.Is(err, r.ErrRecoveryBudget) {
 			t.Fatal("ignored recovery budget", budget)
 		}
 		_ = store.Close()
 	}
-	n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: segmented(t, path)})
+	n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: segmented(t, path)})
 	if value(t, n) != 8 {
 		t.Fatal("budget rejection changed recovery evidence")
 	}
@@ -129,7 +130,7 @@ func TestRecoveryBudgetPreservesLog(t *testing.T) {
 func TestSegmentedUnpublishedTailAndCorruption(t *testing.T) {
 	path := t.TempDir()
 	store := segmented(t, path)
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: store})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store})
 	if _, err := n.Execute(context.Background(), payload("one", 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestSegmentedUnpublishedTailAndCorruption(t *testing.T) {
 		t.Fatal("accepted corrupt append")
 	}
 	// A valid uncommitted suffix is copied from a donor and never Sync'ed.
-	donor := walNode(t, r.Options{ID: "d", Group: "g", Epoch: 1, Role: r.Primary})
+	donor := walNode(t, r.Options{ID: "d", Group: "g", Epoch: 1, Role: rivulet.Primary})
 	if _, err = donor.Execute(context.Background(), payload("one", 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestSegmentedUnpublishedTailAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = segmented(t, path)
-	if _, err = r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
+	if _, err = r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
 		t.Fatal("data corruption not rejected", err)
 	}
 	_ = store.Close()
@@ -196,9 +197,9 @@ func TestSegmentedUnpublishedTailAndCorruption(t *testing.T) {
 
 func TestThresholdCheckpointRespectsAllMembers(t *testing.T) {
 	ctx := context.Background()
-	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower})
+	f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower})
 	peer := &observedPeer{node: f, offline: true}
-	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, CheckpointEntries: 2, Members: []string{"f"}, Downstream: []r.Peer{peer}})
+	p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, CheckpointEntries: 2, Members: []string{"f"}, Downstream: []r.Peer{peer}})
 	for i := 0; i < 2; i++ {
 		if _, err := p.Execute(ctx, payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -218,7 +219,7 @@ func TestThresholdCheckpointRespectsAllMembers(t *testing.T) {
 
 func TestLogLimitAllowsSafeCheckpointAndRetry(t *testing.T) {
 	ctx := context.Background()
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: segmented(t, t.TempDir()), MaxLogEntries: 2, CheckpointEntries: 2})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: segmented(t, t.TempDir()), MaxLogEntries: 2, CheckpointEntries: 2})
 	for i := 0; i < 2; i++ {
 		if _, err := n.Execute(ctx, payload(fmt.Sprint(i), 1)); err != nil {
 			t.Fatal(err)
@@ -259,7 +260,7 @@ func TestSegmentedCrashHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := blockCommitLog{store.(r.IndexedLogStore)}
-	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
+	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,11 +294,11 @@ func TestSegmentedKillBeforeCommitAndEpochTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: segmented(t, path)})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: segmented(t, path)})
 	if value(t, n) != 1 || n.Status().Last != 2 || n.Status().Committed != 1 {
 		t.Fatal("uncommitted tail became visible", n.Status())
 	}
-	if err = n.ChangeRole(2, r.Primary, 1); err != nil {
+	if err = n.ChangeRole(2, rivulet.Primary, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = n.Execute(ctx, payload("replacement", 3)); err != nil {
@@ -308,7 +309,7 @@ func TestSegmentedKillBeforeCommitAndEpochTruncation(t *testing.T) {
 	if err != nil || len(files) != 2 {
 		t.Fatal("truncated epoch left an obsolete segment", files, err)
 	}
-	n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 2, Role: r.Primary, LogStore: segmented(t, path)})
+	n = walNode(t, r.Options{ID: "p", Group: "g", Epoch: 2, Role: rivulet.Primary, LogStore: segmented(t, path)})
 	if value(t, n) != 4 || n.Status().Last != 2 {
 		t.Fatal("epoch truncation lost the retained prefix or revived the old tail", n.Status())
 	}
@@ -318,7 +319,7 @@ func TestSegmentedRejectsManifestAndIndexCorruption(t *testing.T) {
 	for _, target := range []string{"manifest", "index"} {
 		t.Run(target, func(t *testing.T) {
 			path := t.TempDir()
-			n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: segmented(t, path)})
+			n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: segmented(t, path)})
 			if _, err := n.Execute(context.Background(), payload("one", 2)); err != nil {
 				t.Fatal(err)
 			}
@@ -346,7 +347,7 @@ func TestSegmentedRejectsManifestAndIndexCorruption(t *testing.T) {
 				}
 				store := segmented(t, path)
 				defer store.Close()
-				if _, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
+				if _, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
 					t.Fatal("corrupt index accepted", err)
 				}
 			}

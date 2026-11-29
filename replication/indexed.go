@@ -3,6 +3,7 @@ package replication
 import (
 	"bytes"
 	"fmt"
+	"github.com/koleter/rivulet"
 )
 
 // LogHead describes a log without loading its suffix. Checkpoint still owns a
@@ -40,7 +41,7 @@ func validateLogHead(h LogHead, checksum bool) error {
 	if err := validateMaintenance(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrCorruptLog, err)
 	}
-	if m.ID == "" || m.Group == "" || m.Epoch == 0 || (m.Role != Primary && m.Role != Follower && m.Role != Recovering && m.Role != Maintenance) || m.Commit < c.Index || m.Commit > h.LastIndex || h.LastIndex < c.Index || h.LastIndex == ^uint64(0) {
+	if m.ID == "" || m.Group == "" || m.Epoch == 0 || (m.Role != rivulet.Primary && m.Role != rivulet.Follower && m.Role != rivulet.Recovering && m.Role != rivulet.Maintenance) || m.Commit < c.Index || m.Commit > h.LastIndex || h.LastIndex < c.Index || h.LastIndex == ^uint64(0) {
 		return fmt.Errorf("%w: metadata or log boundary", ErrCorruptLog)
 	}
 	if c.Index == 0 {
@@ -57,7 +58,7 @@ func validateLogHead(h LogHead, checksum bool) error {
 	} else if h.LastEpoch == 0 || h.LastEpoch > m.Epoch || h.LastDigest == "" {
 		return fmt.Errorf("%w: invalid tail", ErrCorruptLog)
 	}
-	if m.RejoinCommit > m.Commit || (m.RejoinID == "" && (m.RejoinCommit != 0 || m.RejoinDigest != "")) || (m.RejoinCommit > 0 && m.RejoinDigest == "") || (m.RejoinCommit == 0 && m.RejoinDigest != "") || (m.Role == Recovering && m.RejoinID == "") {
+	if m.RejoinCommit > m.Commit || (m.RejoinID == "" && (m.RejoinCommit != 0 || m.RejoinDigest != "")) || (m.RejoinCommit > 0 && m.RejoinDigest == "") || (m.RejoinCommit == 0 && m.RejoinDigest != "") || (m.Role == rivulet.Recovering && m.RejoinID == "") {
 		return fmt.Errorf("%w: invalid activation proof", ErrCorruptLog)
 	}
 	return nil

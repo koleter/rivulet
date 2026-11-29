@@ -11,15 +11,6 @@ import (
 	"time"
 )
 
-type Role = rivulet.Role
-
-const (
-	Primary     = rivulet.Primary
-	Follower    = rivulet.Follower
-	Recovering  = rivulet.Recovering
-	Maintenance = rivulet.Maintenance
-)
-
 type Entry struct {
 	LSN, Epoch       uint64
 	Previous, Digest string
@@ -43,7 +34,7 @@ type Peer interface {
 type Options struct {
 	ID, Group         string
 	Epoch             uint64
-	Role              Role
+	Role              rivulet.Role
 	RejoinID          string
 	SwitchRecovery    *rivulet.SwitchTicket
 	LogStore          LogStore // preferred incremental backend; Store is a legacy/migration source
@@ -78,7 +69,7 @@ type diskImage struct {
 	Version                                                                 int
 	ID, Group                                                               string
 	Epoch                                                                   uint64
-	Role                                                                    Role
+	Role                                                                    rivulet.Role
 	RejoinID                                                                string `json:",omitempty"`
 	RejoinCommit                                                            uint64 `json:",omitempty"`
 	RejoinDigest                                                            string `json:",omitempty"`
@@ -117,7 +108,7 @@ func New(o Options) (*Node, error) {
 	if o.ID == "" || o.Group == "" || o.Epoch == 0 || (o.Store == nil && o.LogStore == nil) || o.NewStateMachine == nil {
 		return nil, fmt.Errorf("id, group, epoch, log store (or legacy store) and state-machine factory required")
 	}
-	if o.Role != Primary && o.Role != Follower && o.Role != Recovering && o.Role != Maintenance {
+	if o.Role != rivulet.Primary && o.Role != rivulet.Follower && o.Role != rivulet.Recovering && o.Role != rivulet.Maintenance {
 		return nil, fmt.Errorf("invalid role")
 	}
 	if o.Recovery.Timeout < 0 || (o.MaxLogEntries > 0 && o.CheckpointEntries > o.MaxLogEntries) {
@@ -158,14 +149,14 @@ func New(o Options) (*Node, error) {
 	if o.AckCondition.NeedsDisk() && !persistent(o) {
 		return nil, fmt.Errorf("durable ACK requires persistent local engine")
 	}
-	if o.Role == Recovering && ((o.RejoinID == "" && o.Configuration == nil) || o.LogStore == nil) {
+	if o.Role == rivulet.Recovering && ((o.RejoinID == "" && o.Configuration == nil) || o.LogStore == nil) {
 		return nil, fmt.Errorf("recovering node needs operation ID and incremental log")
 	}
-	if o.Role == Maintenance && (o.SwitchRecovery == nil || o.LogStore == nil) {
+	if o.Role == rivulet.Maintenance && (o.SwitchRecovery == nil || o.LogStore == nil) {
 		return nil, fmt.Errorf("maintenance requires persisted switch ticket and incremental log")
 	}
 	if o.SwitchRecovery != nil {
-		if o.Role != Maintenance && o.Role != o.SwitchRecovery.Role {
+		if o.Role != rivulet.Maintenance && o.Role != o.SwitchRecovery.Role {
 			return nil, fmt.Errorf("requested role differs from switch ticket")
 		}
 		if err := o.SwitchRecovery.Validate(); err != nil {
@@ -219,7 +210,7 @@ func (n *Node) available() error {
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
-	if n.image.Role == Recovering || n.image.Role == Maintenance {
+	if n.image.Role == rivulet.Recovering || n.image.Role == rivulet.Maintenance {
 		return E(Unavailable, "replica is quarantined for rejoin")
 	}
 	if n.image.PendingConfiguration != "" {
@@ -250,7 +241,7 @@ func (n *Node) execute(ctx context.Context, data []byte, epoch uint64) (Result, 
 	if err := n.available(); err != nil {
 		return Result{}, err
 	}
-	if n.image.Role != Primary {
+	if n.image.Role != rivulet.Primary {
 		return Result{}, E(NotPrimary, "group %s is a follower", n.image.Group)
 	}
 	if epoch != 0 && epoch != n.image.Epoch {
@@ -300,7 +291,7 @@ func (n *Node) query(ctx context.Context, query []byte, epoch uint64) (Result, e
 	if err := n.available(); err != nil {
 		return Result{}, err
 	}
-	if n.image.Role != Primary {
+	if n.image.Role != rivulet.Primary {
 		return Result{}, E(NotPrimary, "not primary")
 	}
 	if epoch != 0 && epoch != n.image.Epoch {
@@ -404,7 +395,7 @@ func (n *Node) Flush(ctx context.Context) error {
 	if err := n.available(); err != nil {
 		return err
 	}
-	if n.image.Role != Primary {
+	if n.image.Role != rivulet.Primary {
 		return E(NotPrimary, "not primary")
 	}
 	if len(n.options.Downstream) == 0 {
@@ -430,7 +421,7 @@ func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, e
 	if err := n.available(); err != nil {
 		return Result{}, err
 	}
-	if n.image.Role == Primary {
+	if n.image.Role == rivulet.Primary {
 		if _, err := n.await(ctx, n.options.AckPolicy, n.options.AckCondition, n.image.Commit); err != nil {
 			return Result{}, err
 		}
@@ -444,28 +435,28 @@ func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, e
 
 // ChangeRole is low-level: the cluster controller must fence old writers and
 // prove the required committed prefix before calling it. No timeout election.
-func (n *Node) ChangeRole(epoch uint64, role Role, required uint64) error {
+func (n *Node) ChangeRole(epoch uint64, role rivulet.Role, required uint64) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.image.Role == Maintenance {
+	if n.image.Role == rivulet.Maintenance {
 		return n.changeMaintenanceRole(epoch, role, required)
 	}
 	return n.changeRole(epoch, role, required)
 }
-func (n *Node) changeRole(epoch uint64, role Role, required uint64) error {
+func (n *Node) changeRole(epoch uint64, role rivulet.Role, required uint64) error {
 	if n.image.PendingConfiguration != "" {
 		return E(Conflict, "configuration publication pending")
 	}
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
-	if n.image.Role == Recovering {
+	if n.image.Role == rivulet.Recovering {
 		return E(Unavailable, "replica quarantined")
 	}
-	if epoch <= n.image.Epoch || n.image.Commit < required || (role != Primary && role != Follower) {
+	if epoch <= n.image.Epoch || n.image.Commit < required || (role != rivulet.Primary && role != rivulet.Follower) {
 		return E(Conflict, "unsafe role transition")
 	}
-	if role == Primary && n.image.Role != Primary {
+	if role == rivulet.Primary && n.image.Role != rivulet.Primary {
 		o := n.options.Promotion
 		if o == nil || o.AckPolicy == nil || o.AckCondition == nil {
 			return E(Invalid, "promotion replication options required")
@@ -494,7 +485,7 @@ func (n *Node) changeRole(epoch uint64, role Role, required uint64) error {
 	n.image.Epoch = epoch
 	if n.image.Maintenance.ID != "" {
 		n.image.Maintenance.ControlRole = role
-		n.image.Role = Maintenance
+		n.image.Role = rivulet.Maintenance
 	} else {
 		n.image.Role = role
 	}

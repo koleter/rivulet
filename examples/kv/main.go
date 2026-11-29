@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/kv"
 	"github.com/koleter/rivulet/replication/httptransport"
@@ -66,7 +67,7 @@ func serve(ctx context.Context, o Options) error {
 		}
 		var members []string
 		var peers []r.Peer
-		role := r.Follower
+		role := rivulet.Follower
 		policy := r.AckPolicy(r.Count(0))
 		condition := r.Condition(r.Applied{})
 		log := r.NewMemoryLog()
@@ -78,7 +79,7 @@ func serve(ctx context.Context, o Options) error {
 			}
 		}
 		if primary == o.ID {
-			role = r.Primary
+			role = rivulet.Primary
 			policy = r.Count(o.AckCount)
 			if log.Persistent() {
 				condition = r.Durable{}
@@ -119,7 +120,7 @@ func serve(ctx context.Context, o Options) error {
 			return err
 		case <-ticker.C:
 			for _, n := range groups {
-				if n.Status().Role == r.Primary {
+				if n.Status().Role == rivulet.Primary {
 					attempt, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 					_ = n.Flush(attempt)
 					cancel()

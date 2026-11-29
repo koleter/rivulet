@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 )
 
@@ -249,7 +250,7 @@ func (n *Node) syncFrame(ctx context.Context, f Frame, configuration string) ([]
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if (n.image.Role != Follower && !(configuration != "" && n.image.Role == Recovering)) || f.Group != n.image.Group || f.Epoch != n.image.Epoch {
+	if (n.image.Role != rivulet.Follower && !(configuration != "" && n.image.Role == rivulet.Recovering)) || f.Group != n.image.Group || f.Epoch != n.image.Epoch {
 		return nil, E(Conflict, "replica role/group/epoch mismatch")
 	}
 	if f.Probe {

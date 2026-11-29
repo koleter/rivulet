@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/counter"
 	"github.com/koleter/rivulet/replication/httptransport"
@@ -34,7 +35,7 @@ func run() error {
 	}()
 	var peers []r.Peer
 	for _, id := range []string{"f1", "f2"} {
-		n, err := r.New(r.Options{ID: id, Group: "counter", Epoch: 1, Role: r.Follower, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
+		n, err := r.New(r.Options{ID: id, Group: "counter", Epoch: 1, Role: rivulet.Follower, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
 		if err != nil {
 			return err
 		}
@@ -50,7 +51,7 @@ func run() error {
 		servers = append(servers, server)
 		peers = append(peers, httptransport.NewClient(httptransport.ClientOptions{URLs: []string{server.URL()}, Group: "counter"}))
 	}
-	primary, err := r.New(r.Options{ID: "primary", Group: "counter", Epoch: 1, Role: r.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New, Members: []string{"f1", "f2"}, Downstream: peers, AckPolicy: r.All{}, AckCondition: r.Applied{}})
+	primary, err := r.New(r.Options{ID: "primary", Group: "counter", Epoch: 1, Role: rivulet.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New, Members: []string{"f1", "f2"}, Downstream: peers, AckPolicy: r.All{}, AckCondition: r.Applied{}})
 	if err != nil {
 		return err
 	}

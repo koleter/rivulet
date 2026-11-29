@@ -53,7 +53,7 @@ func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
-	if id == "" || n.image.Role != Primary || n.image.Epoch != epoch || (n.image.RetentionID != "" && n.image.RetentionID != id) {
+	if id == "" || n.image.Role != rivulet.Primary || n.image.Epoch != epoch || (n.image.RetentionID != "" && n.image.RetentionID != id) {
 		return E(Conflict, "invalid log retention operation")
 	}
 	if n.image.RetentionID == id {
@@ -116,7 +116,7 @@ func (n *Node) ExportCommittedDelta(ctx context.Context, a RecoveryAnchor, limit
 	if err := n.storageAvailable(); err != nil {
 		return frame, err
 	}
-	if n.image.Role != Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Operation == "" || a.Operation != n.image.RetentionID || a.Committed > n.image.Commit {
+	if n.image.Role != rivulet.Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Operation == "" || a.Operation != n.image.RetentionID || a.Committed > n.image.Commit {
 		return frame, E(Conflict, "invalid committed delta authority")
 	}
 	d, ok := n.digestAt(a.Committed)
@@ -162,7 +162,7 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	}
 	op := t.Operation
 	p := op.Plan
-	if t.Node != n.image.ID || p.Group != n.image.Group || p.ExpectedEpoch == ^uint64(0) || rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementCutover) || n.image.PendingConfiguration != t.ID() || (t.Role() != Recovering && n.image.Commit != op.RequiredCommit) || n.image.Commit > op.RequiredCommit {
+	if t.Node != n.image.ID || p.Group != n.image.Group || p.ExpectedEpoch == ^uint64(0) || rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementCutover) || n.image.PendingConfiguration != t.ID() || (t.Role() != rivulet.Recovering && n.image.Commit != op.RequiredCommit) || n.image.Commit > op.RequiredCommit {
 		return E(Conflict, "configuration ticket/cut differs")
 	}
 	digest := configurationDigest(t)
@@ -192,7 +192,7 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	n.options.Downstream = nil
 	n.options.AckPolicy = Count(0)
 	n.options.AckCondition = Received{}
-	if t.Role() == Primary {
+	if t.Role() == rivulet.Primary {
 		n.options.Members = append([]string(nil), promotion.Members...)
 		n.options.Downstream = append([]Peer(nil), promotion.Downstream...)
 		n.options.AckPolicy = promotion.AckPolicy
@@ -206,7 +206,7 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	n.image.ConfigurationID = t.ID()
 	n.image.ConfigurationDigest = digest
 	n.image.Maintenance = MaintenanceState{}
-	if t.Role() == Recovering {
+	if t.Role() == rivulet.Recovering {
 		n.image.RejoinID = "removed:" + p.ID
 		n.image.RejoinCommit = 0
 		n.image.RejoinDigest = ""
@@ -243,14 +243,14 @@ func (n *Node) restoreConfiguration(loaded bool) error {
 		return fmt.Errorf("configuration startup requires original replica recovery evidence")
 	}
 	if n.image.Epoch == p.ExpectedEpoch {
-		role := Follower
+		role := rivulet.Follower
 		if n.image.ID == op.Before.Primary {
-			role = Primary
+			role = rivulet.Primary
 		}
 		if !rivulet.Contains(op.OldMembers(), n.image.ID) {
-			role = Recovering
+			role = rivulet.Recovering
 		}
-		if n.image.Role != role || (role == Recovering && n.image.RejoinID != p.OperationID()) {
+		if n.image.Role != role || (role == rivulet.Recovering && n.image.RejoinID != p.OperationID()) {
 			return fmt.Errorf("configuration old role differs")
 		}
 	} else if n.image.ConfigurationID != t.ID() || n.image.ConfigurationDigest != configurationDigest(t) || n.image.Role != t.Role() {

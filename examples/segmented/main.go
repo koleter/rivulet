@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/counter"
 )
@@ -26,7 +27,7 @@ func run() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	open := func(id string, role r.Role, follower *r.Node) (*r.Node, error) {
+	open := func(id string, role rivulet.Role, follower *r.Node) (*r.Node, error) {
 		log, err := r.OpenSegmentedLog(r.SegmentedLogOptions{Path: filepath.Join(dir, id), SegmentBytes: 4096})
 		if err != nil {
 			return nil, err
@@ -45,7 +46,7 @@ func run() error {
 		return n, err
 	}
 
-	f, err := open("f", r.Follower, nil)
+	f, err := open("f", rivulet.Follower, nil)
 	if err != nil {
 		return err
 	}
@@ -54,7 +55,7 @@ func run() error {
 			_ = f.Close()
 		}
 	}()
-	p, err := open("p", r.Primary, f)
+	p, err := open("p", rivulet.Primary, f)
 	if err != nil {
 		return err
 	}
@@ -86,11 +87,11 @@ func run() error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	f, err = open("f", r.Follower, nil)
+	f, err = open("f", rivulet.Follower, nil)
 	if err != nil {
 		return err
 	}
-	p, err = open("p", r.Primary, f)
+	p, err = open("p", rivulet.Primary, f)
 	if err != nil {
 		return err
 	}

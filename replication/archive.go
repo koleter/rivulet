@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"hash"
 	"io"
 	"os"
@@ -158,7 +159,7 @@ func (n *Node) OpenRecoveryArchive(ctx context.Context, anchor *RecoveryAnchor, 
 	if err := n.storageAvailable(); err != nil {
 		return archive, nil, err
 	}
-	if n.image.Role != Primary {
+	if n.image.Role != rivulet.Primary {
 		return archive, nil, E(NotPrimary, "archive source must be primary")
 	}
 	if n.image.PendingConfiguration != "" && (anchor == nil || anchor.Operation != n.image.PendingConfiguration) {
@@ -272,7 +273,7 @@ func (n *Node) InstallRecoveryArchive(ctx context.Context, a Archive, reader io.
 		return err
 	}
 	anchor := a.Anchor
-	if anchor == nil || n.image.Role != Recovering || anchor.Node != n.image.ID || anchor.Group != n.image.Group || a.Group != n.image.Group || anchor.Operation != n.image.RejoinID || anchor.Epoch != n.image.Epoch || a.Epoch != n.image.Epoch || anchor.Committed != n.image.Commit || a.Source == n.image.ID || a.Checkpoint.Index < anchor.Committed {
+	if anchor == nil || n.image.Role != rivulet.Recovering || anchor.Node != n.image.ID || anchor.Group != n.image.Group || a.Group != n.image.Group || anchor.Operation != n.image.RejoinID || anchor.Epoch != n.image.Epoch || a.Epoch != n.image.Epoch || anchor.Committed != n.image.Commit || a.Source == n.image.ID || a.Checkpoint.Index < anchor.Committed {
 		return E(Conflict, "recovery archive target/authority mismatch")
 	}
 	if d, ok := n.digestAt(anchor.Committed); !ok || d != anchor.Digest {
@@ -301,7 +302,7 @@ func (n *Node) RestoreArchive(ctx context.Context, a Archive, reader io.Reader, 
 	if a.Group == n.image.Group && n.image.Epoch > a.Epoch && n.image.RestoredArchive == identity {
 		return nil
 	}
-	if a.Group != n.image.Group || n.image.Epoch <= a.Epoch || n.image.Commit != 0 || n.last() != 0 || (n.image.Role != Primary && n.image.Role != Follower) {
+	if a.Group != n.image.Group || n.image.Epoch <= a.Epoch || n.image.Commit != 0 || n.last() != 0 || (n.image.Role != rivulet.Primary && n.image.Role != rivulet.Follower) {
 		return E(Conflict, "restore needs an empty replica in a newer epoch")
 	}
 	a.Origin = identity

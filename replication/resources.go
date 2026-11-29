@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"time"
 )
@@ -26,7 +27,7 @@ func (n *Node) Maintain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if role == Primary {
+	if role == rivulet.Primary {
 		if err := n.Flush(ctx); err != nil {
 			return err
 		}

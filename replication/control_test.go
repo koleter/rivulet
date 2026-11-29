@@ -19,9 +19,9 @@ func (p *deferredPeer) Sync(ctx context.Context, f r.Frame) ([]r.Receipt, error)
 func TestClusterControllerPromotesReplicaDirectly(t *testing.T) {
 	ctx := context.Background()
 	old := &deferredPeer{}
-	f2 := makeNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: r.Follower})
-	f1 := makeNode(t, r.Options{ID: "f1", Group: "g", Epoch: 1, Role: r.Follower, Promotion: &r.PrimaryOptions{Members: []string{"p", "f2"}, Downstream: []r.Peer{old, f2}, AckPolicy: r.Count(1), AckCondition: r.Applied{}}})
-	p := makeNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, Members: []string{"f1", "f2"}, Downstream: []r.Peer{f1, f2}, AckPolicy: r.All{}, AckCondition: r.Applied{}})
+	f2 := makeNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: rivulet.Follower})
+	f1 := makeNode(t, r.Options{ID: "f1", Group: "g", Epoch: 1, Role: rivulet.Follower, Promotion: &r.PrimaryOptions{Members: []string{"p", "f2"}, Downstream: []r.Peer{old, f2}, AckPolicy: r.Count(1), AckCondition: r.Applied{}}})
+	p := makeNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, Members: []string{"f1", "f2"}, Downstream: []r.Peer{f1, f2}, AckPolicy: r.All{}, AckCondition: r.Applied{}})
 	old.node = p
 	if _, err := p.Execute(ctx, payload("one", 11)); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package httptransport_test
 
 import (
 	"context"
+	"github.com/koleter/rivulet"
 	"testing"
 
 	r "github.com/koleter/rivulet/replication"
@@ -11,12 +12,12 @@ import (
 
 func TestIndependentHTTPRejoinAndOptIn(t *testing.T) {
 	ctx := context.Background()
-	p, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 2, Role: r.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
+	p, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 2, Role: rivulet.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	q, err := r.New(r.Options{ID: "q", Group: "g", Epoch: 2, Role: r.Recovering, RejoinID: "op", LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
+	q, err := r.New(r.Options{ID: "q", Group: "g", Epoch: 2, Role: rivulet.Recovering, RejoinID: "op", LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func TestIndependentHTTPRejoinAndOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := f.Status(ctx)
-	if err != nil || !status.Available || status.Role != r.Follower {
+	if err != nil || !status.Available || status.Role != rivulet.Follower {
 		t.Fatal(status, err)
 	}
 	disabled, err := httptransport.Start(httptransport.ServerOptions{Groups: map[string]*r.Node{"g": q}})

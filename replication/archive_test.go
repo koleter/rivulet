@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"path/filepath"
 	"testing"
@@ -65,7 +66,7 @@ func (m *largeStreamMachine) ReadSnapshot(reader io.Reader) error {
 	_, err := io.CopyN(io.Discard, reader, m.size)
 	return err
 }
-func archiveNode(t *testing.T, id string, role r.Role, epoch uint64, operation string, size int64) *r.Node {
+func archiveNode(t *testing.T, id string, role rivulet.Role, epoch uint64, operation string, size int64) *r.Node {
 	t.Helper()
 	log := segmented(t, filepath.Join(t.TempDir(), id))
 	n, err := r.New(r.Options{ID: id, Group: "g", Role: role, Epoch: epoch, RejoinID: operation, LogStore: log, NewStateMachine: func() r.StateMachine { return &largeStreamMachine{size: size} }})
@@ -78,8 +79,8 @@ func archiveNode(t *testing.T, id string, role r.Role, epoch uint64, operation s
 func TestRecoveryArchivesStreamBeyondLegacyLimitAndPreserveQuarantine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	source := archiveNode(t, "source", r.Primary, 2, "", 40<<20)
-	target := archiveNode(t, "target", r.Recovering, 2, "operation", 40<<20)
+	source := archiveNode(t, "source", rivulet.Primary, 2, "", 40<<20)
+	target := archiveNode(t, "target", rivulet.Recovering, 2, "operation", 40<<20)
 	if _, err := source.Execute(ctx, payload("one", 7)); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestRecoveryArchivesStreamBeyondLegacyLimitAndPreserveQuarantine(t *testing
 	if err = targetClient.InstallRecoveryArchive(ctx, archive, reader, r.TransferOptions{MaxBytes: 50 << 20}); err != nil {
 		t.Fatal(err)
 	}
-	if target.Status().Role != r.Recovering || target.Status().Available {
+	if target.Status().Role != rivulet.Recovering || target.Status().Available {
 		t.Fatal("installation activated quarantined target")
 	}
 	a, err = target.RejoinAnchor(ctx)
@@ -126,7 +127,7 @@ func TestRecoveryArchivesStreamBeyondLegacyLimitAndPreserveQuarantine(t *testing
 }
 func TestArchiveBudgetsCorruptionAndRestoreEpoch(t *testing.T) {
 	ctx := context.Background()
-	source := archiveNode(t, "p", r.Primary, 1, "", 64<<10)
+	source := archiveNode(t, "p", rivulet.Primary, 1, "", 64<<10)
 	if _, err := source.Execute(ctx, payload("one", 3)); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestArchiveBudgetsCorruptionAndRestoreEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := archiveNode(t, "restored", r.Primary, 2, "", 64<<10)
+	target := archiveNode(t, "restored", rivulet.Primary, 2, "", 64<<10)
 	bad := bytes.Clone(raw)
 	bad[len(bad)-1] ^= 1
 	if err = target.RestoreArchive(ctx, archive, bytes.NewReader(bad), r.TransferOptions{}); err == nil {
@@ -174,7 +175,7 @@ func TestArchiveBudgetsCorruptionAndRestoreEpoch(t *testing.T) {
 	if err = target.RestoreArchive(ctx, other, bytes.NewReader(raw), r.TransferOptions{}); err == nil {
 		t.Fatal("different backup overwrote live target")
 	}
-	sameEpoch := archiveNode(t, "old", r.Primary, 1, "", 64<<10)
+	sameEpoch := archiveNode(t, "old", rivulet.Primary, 1, "", 64<<10)
 	if err = sameEpoch.RestoreArchive(ctx, archive, bytes.NewReader(raw), r.TransferOptions{}); err == nil {
 		t.Fatal("backup restored under old deployment epoch")
 	}

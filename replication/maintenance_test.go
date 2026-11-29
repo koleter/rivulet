@@ -14,29 +14,29 @@ func TestMaintenanceSurvivesRoleAndPublicationCrashes(t *testing.T) {
 	for _, stage := range []string{"before-role", "after-role", "published"} {
 		t.Run(stage, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "f.wal")
-			f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower, LogStore: openLog(t, path)})
-			p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, Members: []string{"f"}, Downstream: []r.Peer{f}, AckPolicy: r.Count(1)})
+			f := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: openLog(t, path)})
+			p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, Members: []string{"f"}, Downstream: []r.Peer{f}, AckPolicy: r.Count(1)})
 			if _, err := p.Execute(ctx, payload("keep", 9)); err != nil {
 				t.Fatal(err)
 			}
 			_ = f.Close()
-			ticket := rivulet.SwitchTicket{Group: "g", Node: "f", OldPrimary: "p", NewPrimary: "f", PreviousEpoch: 1, Epoch: 2, RequiredCommit: 1, Role: r.Primary}
-			makeOptions := func(role r.Role) r.Options {
+			ticket := rivulet.SwitchTicket{Group: "g", Node: "f", OldPrimary: "p", NewPrimary: "f", PreviousEpoch: 1, Epoch: 2, RequiredCommit: 1, Role: rivulet.Primary}
+			makeOptions := func(role rivulet.Role) r.Options {
 				return r.Options{ID: "f", Group: "g", Epoch: 2, Role: role, SwitchRecovery: &ticket, LogStore: openLog(t, path), NewStateMachine: counter.New, Promotion: &r.PrimaryOptions{AckPolicy: r.Count(0), AckCondition: r.Received{}}}
 			}
-			n := walNode(t, makeOptions(r.Maintenance))
+			n := walNode(t, makeOptions(rivulet.Maintenance))
 			if stage != "before-role" {
-				if err := n.ChangeRole(2, r.Primary, 1); err != nil {
+				if err := n.ChangeRole(2, rivulet.Primary, 1); err != nil {
 					t.Fatal(err)
 				}
 			}
 			_ = n.Close()
-			role := r.Maintenance
+			role := rivulet.Maintenance
 			if stage == "published" {
-				role = r.Primary
+				role = rivulet.Primary
 			}
 			n = walNode(t, makeOptions(role))
-			if n.Status().Available || !n.Status().ControlReady || n.Status().Role != r.Maintenance {
+			if n.Status().Available || !n.Status().ControlReady || n.Status().Role != rivulet.Maintenance {
 				t.Fatal(n.Status())
 			}
 			if _, err := n.Execute(ctx, payload("forbidden", 100)); err == nil {
@@ -52,13 +52,13 @@ func TestMaintenanceSurvivesRoleAndPublicationCrashes(t *testing.T) {
 				if err := n.ReleaseSwitch(ctx, ticket); err == nil {
 					t.Fatal("released before role persisted")
 				}
-				if err := n.ChangeRole(3, r.Primary, 1); err == nil {
+				if err := n.ChangeRole(3, rivulet.Primary, 1); err == nil {
 					t.Fatal("wrong epoch accepted")
 				}
-				if n.Status().Role != r.Maintenance {
+				if n.Status().Role != rivulet.Maintenance {
 					t.Fatal("rejected role change enabled traffic")
 				}
-				if err := n.ChangeRole(2, r.Primary, 1); err != nil {
+				if err := n.ChangeRole(2, rivulet.Primary, 1); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -77,7 +77,7 @@ func TestMaintenanceSurvivesRoleAndPublicationCrashes(t *testing.T) {
 				t.Fatal("state lost")
 			}
 			_ = n.Close()
-			n = walNode(t, makeOptions(r.Primary))
+			n = walNode(t, makeOptions(rivulet.Primary))
 			if n.Status().Epoch != 2 || !n.Status().Available || value(t, n) != 9 {
 				t.Fatal(n.Status())
 			}
@@ -87,17 +87,17 @@ func TestMaintenanceSurvivesRoleAndPublicationCrashes(t *testing.T) {
 
 func TestMaintenanceRejectsMissingOrConflictingLocalProof(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f.wal")
-	n := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower, LogStore: openLog(t, path)})
+	n := walNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: openLog(t, path)})
 	_ = n.Close()
-	ticket := rivulet.SwitchTicket{Group: "g", Node: "f", OldPrimary: "p", NewPrimary: "f", PreviousEpoch: 1, Epoch: 2, RequiredCommit: 5, Role: r.Primary}
+	ticket := rivulet.SwitchTicket{Group: "g", Node: "f", OldPrimary: "p", NewPrimary: "f", PreviousEpoch: 1, Epoch: 2, RequiredCommit: 5, Role: rivulet.Primary}
 	log := openLog(t, path)
-	_, err := r.New(r.Options{ID: "f", Group: "g", Epoch: 2, Role: r.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
+	_, err := r.New(r.Options{ID: "f", Group: "g", Epoch: 2, Role: rivulet.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
 	_ = log.Close()
 	if err == nil {
 		t.Fatal("insufficient committed prefix accepted")
 	}
 	log = openLog(t, filepath.Join(t.TempDir(), "missing.wal"))
-	_, err = r.New(r.Options{ID: "f", Group: "g", Epoch: 2, Role: r.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
+	_, err = r.New(r.Options{ID: "f", Group: "g", Epoch: 2, Role: rivulet.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
 	_ = log.Close()
 	if err == nil {
 		t.Fatal("fresh empty store treated as survivor")

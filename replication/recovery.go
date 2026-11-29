@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"time"
 )
 
@@ -161,7 +162,7 @@ func (n *Node) restore() error {
 		}
 	}
 	if loaded {
-		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Configuration == nil && ((n.options.Role != Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == Recovering && n.image.Epoch > n.options.Epoch))) {
+		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Configuration == nil && ((n.options.Role != rivulet.Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == rivulet.Recovering && n.image.Epoch > n.options.Epoch))) {
 			return fmt.Errorf("stored identity/epoch/role mismatch")
 		}
 		var m StateMachine
@@ -187,10 +188,10 @@ func (n *Node) restore() error {
 			return err
 		}
 	}
-	if n.options.Role == Recovering && n.options.Configuration == nil {
-		activated := n.image.Role == Follower && n.image.Epoch == n.options.Epoch && n.image.RejoinID == n.options.RejoinID
+	if n.options.Role == rivulet.Recovering && n.options.Configuration == nil {
+		activated := n.image.Role == rivulet.Follower && n.image.Epoch == n.options.Epoch && n.image.RejoinID == n.options.RejoinID
 		if !activated {
-			n.image.Role = Recovering
+			n.image.Role = rivulet.Recovering
 			n.image.Maintenance = MaintenanceState{}
 			n.image.Epoch = n.options.Epoch
 			n.image.RejoinID = n.options.RejoinID
@@ -307,7 +308,7 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 	if err := json.Unmarshal(b, &next); err != nil {
 		return err
 	}
-	if ((!rejoining && n.image.Role != Follower) || (rejoining && n.image.Role != Recovering)) || next.Group != n.image.Group || next.Epoch != n.image.Epoch || next.Commit < n.image.Commit {
+	if ((!rejoining && n.image.Role != rivulet.Follower) || (rejoining && n.image.Role != rivulet.Recovering)) || next.Group != n.image.Group || next.Epoch != n.image.Epoch || next.Commit < n.image.Commit {
 		return E(Conflict, "unsafe snapshot")
 	}
 	// A nonempty committed prefix behind a compacted base cannot be proven.
@@ -331,12 +332,12 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 		}
 	}()
 	next.ID = n.image.ID
-	next.Role = Follower
+	next.Role = rivulet.Follower
 	next.RejoinID = n.image.RejoinID
 	next.RejoinCommit = n.image.RejoinCommit
 	next.RejoinDigest = n.image.RejoinDigest
 	if rejoining {
-		next.Role = Recovering
+		next.Role = rivulet.Recovering
 		next.RejoinID = n.image.RejoinID
 	}
 	if n.options.LogStore != nil {

@@ -3,6 +3,7 @@ package replication
 import (
 	"context"
 	"encoding/json"
+	"github.com/koleter/rivulet"
 )
 
 type RecoveryAnchor struct {
@@ -20,7 +21,7 @@ func (n *Node) RejoinAnchor(ctx context.Context) (RecoveryAnchor, error) {
 	if err := n.storageAvailable(); err != nil {
 		return RecoveryAnchor{}, err
 	}
-	if n.image.Role != Recovering && !(n.image.Role == Follower && n.image.RejoinID != "") {
+	if n.image.Role != rivulet.Recovering && !(n.image.Role == rivulet.Follower && n.image.RejoinID != "") {
 		return RecoveryAnchor{}, E(Invalid, "node is not part of a rejoin")
 	}
 	d, ok := n.digestAt(n.persistedMeta.Commit)
@@ -41,7 +42,7 @@ func (n *Node) RecoverySnapshot(ctx context.Context, a RecoveryAnchor) ([]byte, 
 	if err := n.available(); err != nil {
 		return nil, err
 	}
-	if n.image.Role != Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Node == n.image.ID || a.Operation == "" || a.Committed > n.persistedMeta.Commit {
+	if n.image.Role != rivulet.Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Node == n.image.ID || a.Operation == "" || a.Committed > n.persistedMeta.Commit {
 		return nil, E(Conflict, "unsafe recovery source or boundary")
 	}
 	d, ok := n.digestAt(a.Committed)
@@ -68,7 +69,7 @@ func (n *Node) InstallRejoin(ctx context.Context, a RecoveryAnchor, source strin
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
-	if n.image.Role != Recovering || a.Node != n.image.ID || a.Group != n.image.Group || a.Operation != n.image.RejoinID || a.Epoch != n.image.Epoch || a.Committed != n.persistedMeta.Commit {
+	if n.image.Role != rivulet.Recovering || a.Node != n.image.ID || a.Group != n.image.Group || a.Operation != n.image.RejoinID || a.Epoch != n.image.Epoch || a.Committed != n.persistedMeta.Commit {
 		return E(Conflict, "rejoin anchor changed")
 	}
 	if d, ok := n.digestAt(a.Committed); !ok || d != a.Digest {
@@ -78,7 +79,7 @@ func (n *Node) InstallRejoin(ctx context.Context, a RecoveryAnchor, source strin
 	if err := json.Unmarshal(b, &image); err != nil {
 		return err
 	}
-	if image.ID != source || source == n.image.ID || image.Role != Primary {
+	if image.ID != source || source == n.image.ID || image.Role != rivulet.Primary {
 		return E(Conflict, "unexpected rejoin source")
 	}
 	return n.installImage(ctx, b, true)
@@ -92,10 +93,10 @@ func (n *Node) ActivateRejoin(ctx context.Context, operation string, epoch, requ
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
-	if operation == "" || n.image.RejoinID != operation || n.image.Epoch != epoch || (n.image.Role != Recovering && n.image.Role != Follower) || n.persistedMeta.Commit < required {
+	if operation == "" || n.image.RejoinID != operation || n.image.Epoch != epoch || (n.image.Role != rivulet.Recovering && n.image.Role != rivulet.Follower) || n.persistedMeta.Commit < required {
 		return E(Conflict, "invalid rejoin activation")
 	}
-	if n.image.Role == Follower {
+	if n.image.Role == rivulet.Follower {
 		if n.image.RejoinCommit == required && n.image.RejoinDigest == digest {
 			return nil
 		}
@@ -104,7 +105,7 @@ func (n *Node) ActivateRejoin(ctx context.Context, operation string, epoch, requ
 	if d, ok := n.digestAt(required); !ok || d != digest {
 		return E(Conflict, "rejoin activation lacks committed prefix proof")
 	}
-	n.image.Role = Follower
+	n.image.Role = rivulet.Follower
 	n.image.RejoinCommit = required
 	n.image.RejoinDigest = digest
 	return n.persist()

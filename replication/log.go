@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"sync"
 )
 
@@ -21,7 +22,7 @@ type LogMetadata struct {
 	Maintenance                                                             MaintenanceState
 	ID, Group                                                               string
 	Epoch                                                                   uint64
-	Role                                                                    Role
+	Role                                                                    rivulet.Role
 	Commit                                                                  uint64
 	RejoinID                                                                string `json:",omitempty"`
 	RejoinCommit                                                            uint64 `json:",omitempty"`
@@ -255,14 +256,14 @@ func (j *journal) Close() error {
 }
 
 func recoveryRoleChange(old, next LogMetadata) bool {
-	if next.Role == Maintenance {
-		return next.Maintenance.ID != "" && (old.Role != Maintenance || old.Maintenance == next.Maintenance)
+	if next.Role == rivulet.Maintenance {
+		return next.Maintenance.ID != "" && (old.Role != rivulet.Maintenance || old.Maintenance == next.Maintenance)
 	}
-	if old.Role == Maintenance {
+	if old.Role == rivulet.Maintenance {
 		return next.Role == old.Maintenance.Role && next.Epoch == old.Maintenance.Epoch && next.Maintenance == (MaintenanceState{})
 	}
-	if next.Role == Recovering {
+	if next.Role == rivulet.Recovering {
 		return next.RejoinID != ""
 	}
-	return old.Role == Recovering && next.Role == Follower && old.RejoinID != "" && old.RejoinID == next.RejoinID
+	return old.Role == rivulet.Recovering && next.Role == rivulet.Follower && old.RejoinID != "" && old.RejoinID == next.RejoinID
 }

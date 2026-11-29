@@ -3,6 +3,7 @@ package httptransport_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/koleter/rivulet"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -15,7 +16,7 @@ import (
 
 func TestIndependentHTTPReplication(t *testing.T) {
 	ctx := context.Background()
-	f, err := r.New(r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower, Store: r.NewMemoryStore(), NewStateMachine: counter.New})
+	f, err := r.New(r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower, Store: r.NewMemoryStore(), NewStateMachine: counter.New})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +27,7 @@ func TestIndependentHTTPReplication(t *testing.T) {
 	}
 	defer server.Close(ctx)
 	client := httptransport.NewClient(httptransport.ClientOptions{URLs: []string{server.URL()}, Group: "g"})
-	p, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, Store: r.NewMemoryStore(), NewStateMachine: counter.New, Members: []string{"f"}, Downstream: []r.Peer{client}, AckPolicy: r.All{}, AckCondition: r.Applied{}})
+	p, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, Store: r.NewMemoryStore(), NewStateMachine: counter.New, Members: []string{"f"}, Downstream: []r.Peer{client}, AckPolicy: r.All{}, AckCondition: r.Applied{}})
 	if err != nil {
 		t.Fatal(err)
 	}

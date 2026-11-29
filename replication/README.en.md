@@ -22,7 +22,7 @@ All assembly uses Options/interfaces, with no application configuration files. R
 log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{Path: "/data/group-a-log", SegmentBytes: 16 << 20})
 if err != nil { return err }
 node, err := replication.New(replication.Options{
-    ID: "p", Group: "a", Epoch: 1, Role: replication.Primary,
+    ID: "p", Group: "a", Epoch: 1, Role: rivulet.Primary,
     LogStore: log, NewStateMachine: newBusinessMachine,
     Members: []string{"f"}, Downstream: []replication.Peer{follower},
     AckPolicy: replication.Count(1), AckCondition: replication.Durable{},
