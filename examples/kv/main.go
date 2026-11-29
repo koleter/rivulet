@@ -1,4 +1,21 @@
+// Command kv is a multi-process sharded key-value service built on the
+// replication package and its optional HTTP transport.
+//
+// Each "serve" process hosts every configured shard on one physical node: it
+// is the primary for the shards assigned to it (-primaries) and a follower
+// for the shards led by other nodes, so primaries and followers interleave
+// across processes. State lives in memory by default, or in file-backed WAL
+// logs when -dir is set; a persistent log upgrades the ACK condition to
+// Durable automatically. Primaries periodically Flush pending batches
+// downstream and report errors from the transport.
+//
+// The same binary doubles as the client: put/delete/get/result data
+// operations (mutations carry an idempotency -request ID; reads accept a
+// minimum applied position) plus status, checkpoint and flush management
+// actions, all issued through the replication HTTP API.
+//
 // An application assembles Options from flags; the libraries read no config.
+// See README.md in this directory for multi-process walkthroughs.
 package main
 
 import (
@@ -22,13 +39,15 @@ import (
 	"github.com/koleter/rivulet/replication/httptransport"
 )
 
+// Options is the assembled configuration for one serve process.
 type Options struct {
-	ID, Address, Directory string
-	Peers                  map[string]string
-	Primaries              map[string]string
-	AckCount               int
+	ID, Address, Directory string            // node ID, HTTP listen address, WAL directory (empty = memory only)
+	Peers                  map[string]string // node ID -> replication URL of every process
+	Primaries              map[string]string // shard -> node ID that leads it
+	AckCount               int               // follower ACKs required on shards this node leads
 }
 
+// pairs parses "k=v,k=v" into a map, rejecting empty or duplicate keys.
 func pairs(s string) (map[string]string, error) {
 	out := map[string]string{}
 	if s == "" {
@@ -43,6 +62,9 @@ func pairs(s string) (map[string]string, error) {
 	}
 	return out, nil
 }
+
+// serve hosts every shard on this node, starts the replication HTTP server,
+// announces itself on stdout, and flushes primary batches until shutdown.
 func serve(ctx context.Context, o Options) error {
 	if o.ID == "" || len(o.Primaries) == 0 {
 		return fmt.Errorf("node ID and primaries required")
@@ -129,6 +151,8 @@ func serve(ctx context.Context, o Options) error {
 		}
 	}
 }
+
+// run parses flags and dispatches to serve or one of the client actions.
 func run() error {
 	action := flag.String("action", "serve", "serve, put, delete, get, result, status, checkpoint or flush")
 	node := flag.String("node", "n1", "physical node ID")

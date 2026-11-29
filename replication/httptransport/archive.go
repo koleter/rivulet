@@ -15,25 +15,34 @@ import (
 	r "github.com/koleter/rivulet/replication"
 )
 
+// archiveRequest asks a primary to open a recovery archive.
 type archiveRequest struct {
 	Anchor *r.RecoveryAnchor
 	Budget r.TransferOptions
 }
+
+// archiveInstall carries an archive descriptor plus its transfer budget.
 type archiveInstall struct {
 	Archive r.Archive
 	Budget  r.TransferOptions
 }
+
+// archiveBody exposes an HTTP response body as an io.ReadCloser.
 type archiveBody struct {
 	io.Reader
 	io.Closer
 }
 
+// archiveURL builds an archive endpoint URL from the single configured URL.
 func (c *Client) archiveURL(path string) (string, error) {
 	if len(c.options.URLs) != 1 {
 		return "", fmt.Errorf("one archive endpoint required")
 	}
 	return strings.TrimRight(c.options.URLs[0], "/") + "/v1/groups/" + url.PathEscape(c.options.Group) + path, nil
 }
+
+// archiveRequest posts body to an archive path with the ordinary RPC timeout
+// disabled so a throttled transfer is governed only by the caller's context.
 func (c *Client) archiveRequest(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
 	if err := rivulet.CheckOwnership(ctx); err != nil {
 		return nil, err
@@ -65,6 +74,9 @@ func (c *Client) archiveRequest(ctx context.Context, path string, body io.Reader
 	}
 	return response, nil
 }
+
+// OpenRecoveryArchive fetches an archive: a JSON header line followed by the
+// payload stream.
 func (c *Client) OpenRecoveryArchive(ctx context.Context, a *r.RecoveryAnchor, o r.TransferOptions) (r.Archive, io.ReadCloser, error) {
 	var archive r.Archive
 	b, err := json.Marshal(archiveRequest{a, o})
@@ -87,6 +99,9 @@ func (c *Client) OpenRecoveryArchive(ctx context.Context, a *r.RecoveryAnchor, o
 	}
 	return archive, &archiveBody{Reader: reader, Closer: response.Body}, nil
 }
+
+// InstallRecoveryArchive uploads an archive: a JSON header line followed by
+// the payload stream.
 func (c *Client) InstallRecoveryArchive(ctx context.Context, a r.Archive, reader io.Reader, o r.TransferOptions) error {
 	header, err := json.Marshal(archiveInstall{a, o})
 	if err != nil {
@@ -100,6 +115,9 @@ func (c *Client) InstallRecoveryArchive(ctx context.Context, a r.Archive, reader
 	var result struct{}
 	return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result)
 }
+
+// serveRecoveryArchive streams an opened archive: a JSON header line, then
+// the paced payload.
 func serveRecoveryArchive(w http.ResponseWriter, req *http.Request, n r.RecoveryArchiver) error {
 	source := n
 	var input archiveRequest
@@ -118,6 +136,9 @@ func serveRecoveryArchive(w http.ResponseWriter, req *http.Request, n r.Recovery
 	_, _ = io.CopyBuffer(w, r.PaceReader(req.Context(), reader, input.Budget), make([]byte, 64<<10))
 	return nil
 }
+
+// receiveRecoveryArchive installs an uploaded archive from its JSON header
+// line and remaining body.
 func receiveRecoveryArchive(w http.ResponseWriter, req *http.Request, n r.RecoveryArchiver) error {
 	target := n
 	reader := bufio.NewReaderSize(req.Body, 32<<10)

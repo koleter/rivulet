@@ -11,6 +11,7 @@ import (
 	"sync"
 )
 
+// Sentinel errors for log corruption, compaction, and closure.
 var (
 	ErrCorruptLog = errors.New("corrupt replication log")
 	ErrCompacted  = errors.New("replication log compacted")
@@ -42,6 +43,8 @@ type Checkpoint struct {
 	Size             int64 `json:",omitempty"`
 }
 
+// LogState is the complete durable log: metadata, checkpoint, and the
+// contiguous suffix after the checkpoint.
 type LogState struct {
 	Metadata   LogMetadata
 	Checkpoint Checkpoint
@@ -65,6 +68,7 @@ type LogStore interface {
 	Close() error
 }
 
+// StateChecksum returns the hex SHA-256 of a state payload.
 func StateChecksum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -78,6 +82,8 @@ func ValidateLogState(s LogState) error {
 	return validateEntries(s.Entries, s.Checkpoint.Index, s.Checkpoint.Digest, s.Metadata.Epoch)
 }
 
+// validateEntries checks that entries continue the hash chain at index with
+// previous digest within the given epoch.
 func validateEntries(entries []Entry, index uint64, previous string, epoch uint64) error {
 	for _, e := range entries {
 		index++
@@ -89,6 +95,7 @@ func validateEntries(entries []Entry, index uint64, previous string, epoch uint6
 	return nil
 }
 
+// cloneEntries deep-copies entries, cloning their data buffers.
 func cloneEntries(entries []Entry) []Entry {
 	copy := append([]Entry(nil), entries...)
 	for i := range copy {
@@ -96,12 +103,16 @@ func cloneEntries(entries []Entry) []Entry {
 	}
 	return copy
 }
+
+// cloneLog deep-copies a log state, including checkpoint and entry payloads.
 func cloneLog(s LogState) LogState {
 	s.Checkpoint.State = bytes.Clone(s.Checkpoint.State)
 	s.Entries = cloneEntries(s.Entries)
 	return s
 }
 
+// logOperation is one journal record: a metadata update, an append, a suffix
+// truncation, or a full reset.
 type logOperation struct {
 	Version  int
 	Metadata *LogMetadata `json:",omitempty"`
@@ -133,6 +144,8 @@ func (o logOperation) validate(s LogState) error {
 	}
 	return ValidateLogAppend(LogHead{Metadata: s.Metadata, LastIndex: last, LastDigest: previous}, o.Entries)
 }
+
+// apply mutates the state per a previously validated operation.
 func (o logOperation) apply(s *LogState) {
 	if o.Reset != nil {
 		*s = cloneLog(*o.Reset)
@@ -147,6 +160,7 @@ func (o logOperation) apply(s *LogState) {
 	s.Entries = append(s.Entries, cloneEntries(o.Entries)...)
 }
 
+// logBackend is the physical storage beneath a journal.
 type logBackend interface {
 	append([]byte) error
 	sync() error
@@ -154,6 +168,9 @@ type logBackend interface {
 	close() error
 	persistent() bool
 }
+
+// journal is the in-memory LogStore implementation over a logBackend; each
+// record is validated before it mutates the in-memory state.
 type journal struct {
 	mu      sync.Mutex
 	state   LogState
@@ -162,6 +179,7 @@ type journal struct {
 	closed  bool
 }
 
+// memoryLogBackend discards all writes; it backs volatile logs.
 type memoryLogBackend struct{}
 
 func (memoryLogBackend) append([]byte) error  { return nil }
@@ -170,7 +188,10 @@ func (memoryLogBackend) replace([]byte) error { return nil }
 func (memoryLogBackend) close() error         { return nil }
 func (memoryLogBackend) persistent() bool     { return false }
 
+// NewMemoryLog returns a non-persistent in-memory log.
 func NewMemoryLog() LogStore { return &journal{backend: memoryLogBackend{}} }
+
+// available reports whether the journal is open and healthy.
 func (j *journal) available() error {
 	if j.closed {
 		return ErrLogClosed
@@ -180,11 +201,16 @@ func (j *journal) available() error {
 	}
 	return nil
 }
+
+// Load returns a deep copy of the complete log state.
 func (j *journal) Load() (LogState, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return cloneLog(j.state), j.available()
 }
+
+// Read returns entries [first, end); reads at/before the checkpoint return
+// ErrCompacted.
 func (j *journal) Read(first, end uint64) ([]Entry, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -200,6 +226,9 @@ func (j *journal) Read(first, end uint64) ([]Entry, error) {
 	}
 	return cloneEntries(j.state.Entries[first-base-1 : end-base-1]), nil
 }
+
+// write validates, encodes, and persists one operation, then applies it to
+// the in-memory state.
 func (j *journal) write(o logOperation) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -226,16 +255,29 @@ func (j *journal) write(o logOperation) error {
 	o.apply(&j.state)
 	return nil
 }
-func (j *journal) Append(e []Entry) error           { return j.write(logOperation{Entries: e}) }
+
+// Append writes entries after the current tail.
+func (j *journal) Append(e []Entry) error { return j.write(logOperation{Entries: e}) }
+
+// SaveMetadata replaces the metadata.
 func (j *journal) SaveMetadata(m LogMetadata) error { return j.write(logOperation{Metadata: &m}) }
+
+// TruncateSuffix drops entries after last.
 func (j *journal) TruncateSuffix(last uint64) error { return j.write(logOperation{Truncate: &last}) }
+
+// Install atomically replaces the complete log state; streamed checkpoints are
+// unsupported here.
 func (j *journal) Install(s LogState) error {
 	if s.Checkpoint.Streamed {
 		return fmt.Errorf("streamed checkpoint unsupported by legacy journal")
 	}
 	return j.write(logOperation{Reset: &s})
 }
+
+// Persistent reports whether the backend is durable.
 func (j *journal) Persistent() bool { return j.backend.persistent() }
+
+// Sync is the durability barrier for previously staged records.
 func (j *journal) Sync() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -245,6 +287,8 @@ func (j *journal) Sync() error {
 	j.failed = j.backend.sync()
 	return j.failed
 }
+
+// Close closes the journal; all later operations fail with ErrLogClosed.
 func (j *journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -255,6 +299,8 @@ func (j *journal) Close() error {
 	return j.backend.close()
 }
 
+// recoveryRoleChange reports whether a same-epoch role change is a legal
+// recovery transition (switch maintenance or rejoin activation).
 func recoveryRoleChange(old, next LogMetadata) bool {
 	if next.Role == rivulet.Maintenance {
 		return next.Maintenance.ID != "" && (old.Role != rivulet.Maintenance || old.Maintenance == next.Maintenance)

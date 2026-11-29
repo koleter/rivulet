@@ -13,15 +13,22 @@ type AckPolicy interface {
 	Satisfied([]string, map[string]Receipt, Condition, uint64) bool
 	Name() string
 }
+
+// Count requires acknowledgements from at least N followers.
 type Count int
 
+// Name identifies the policy.
 func (n Count) Name() string { return fmt.Sprintf("count:%d", n) }
+
+// Validate checks that the count fits the membership.
 func (n Count) Validate(ids []string) error {
 	if n < 0 || int(n) > len(ids) {
 		return fmt.Errorf("invalid follower ACK count %d", n)
 	}
 	return nil
 }
+
+// Satisfied reports whether at least N members meet the condition.
 func (n Count) Satisfied(ids []string, acks map[string]Receipt, c Condition, lsn uint64) bool {
 	count := 0
 	for _, id := range ids {
@@ -32,10 +39,16 @@ func (n Count) Satisfied(ids []string, acks map[string]Receipt, c Condition, lsn
 	return count >= int(n)
 }
 
+// All requires acknowledgements from every configured follower.
 type All struct{}
 
-func (All) Name() string            { return "all" }
+// Name identifies the policy.
+func (All) Name() string { return "all" }
+
+// Validate accepts any membership.
 func (All) Validate([]string) error { return nil }
+
+// Satisfied reports whether every member meets the condition.
 func (All) Satisfied(ids []string, a map[string]Receipt, c Condition, l uint64) bool {
 	return Count(len(ids)).Satisfied(ids, a, c, l)
 }
@@ -47,7 +60,10 @@ type Priority struct {
 	Required   int
 }
 
+// Name identifies the policy.
 func (p Priority) Name() string { return "priority" }
+
+// Validate checks that candidates are unique members and Required fits them.
 func (p Priority) Validate(ids []string) error {
 	if p.Required < 1 || p.Required > len(p.Candidates) {
 		return fmt.Errorf("invalid priority requirement")
@@ -65,81 +81,127 @@ func (p Priority) Validate(ids []string) error {
 	}
 	return nil
 }
+
+// Satisfied reports whether the first Required candidates meet the condition.
 func (p Priority) Satisfied(_ []string, a map[string]Receipt, c Condition, l uint64) bool {
 	ids := p.Candidates[:p.Required]
 	return Count(p.Required).Satisfied(ids, a, c, l)
 }
 
+// Receipt is a replica's reported log positions at one replication exchange.
 type Receipt struct {
-	Streaming                             bool `json:",omitempty"`
+	Streaming                             bool `json:",omitempty"` // receiver supports streamed checkpoints
 	ID                                    string
 	Group                                 string
 	Epoch, Base                           uint64
 	LastDigest                            string
 	Received, Durable, Applied, Committed uint64
 }
+
+// Condition is a follower acknowledgement requirement tested against
+// receipts.
 type Condition interface {
 	Met(Receipt, uint64) bool
 	Name() string
 	NeedsDisk() bool
 }
+
+// Received requires the entry to be received.
 type Received struct{}
 
+// Met reports whether the receipt proves receipt of LSN l.
 func (Received) Met(a Receipt, l uint64) bool { return a.ID != "" && a.Received >= l }
-func (Received) Name() string                 { return "received" }
-func (Received) NeedsDisk() bool              { return false }
 
+// Name identifies the condition.
+func (Received) Name() string { return "received" }
+
+// NeedsDisk reports that no durable engine is required.
+func (Received) NeedsDisk() bool { return false }
+
+// Durable requires the entry to be durably stored and committed on the
+// follower.
 type Durable struct{}
 
+// Met reports whether the receipt proves durable storage of LSN l.
 func (Durable) Met(a Receipt, l uint64) bool { return a.ID != "" && a.Durable >= l && a.Committed >= l }
-func (Durable) Name() string                 { return "durable" }
-func (Durable) NeedsDisk() bool              { return true }
 
+// Name identifies the condition.
+func (Durable) Name() string { return "durable" }
+
+// NeedsDisk reports that a durable engine is required.
+func (Durable) NeedsDisk() bool { return true }
+
+// Applied requires the entry to be applied on the follower's state machine.
 type Applied struct{}
 
+// Met reports whether the receipt proves application of LSN l.
 func (Applied) Met(a Receipt, l uint64) bool { return a.ID != "" && a.Applied >= l }
-func (Applied) Name() string                 { return "applied" }
-func (Applied) NeedsDisk() bool              { return false }
 
+// Name identifies the condition.
+func (Applied) Name() string { return "applied" }
+
+// NeedsDisk reports that no durable engine is required.
+func (Applied) NeedsDisk() bool { return false }
+
+// TimeoutAction selects what to do when replication confirmation times out.
 type TimeoutAction int
 
 const (
-	ReturnUnknownAction TimeoutAction = iota
-	RetryAction
-	FallbackAction
+	ReturnUnknownAction TimeoutAction = iota // fail with an in-doubt outcome
+	RetryAction                              // keep retrying until satisfied or canceled
+	FallbackAction                           // switch to the policy's fallback policy
 )
 
+// TimeoutPolicy governs behavior on replication timeout.
 type TimeoutPolicy interface {
 	Action() TimeoutAction
 	Fallback() AckPolicy
 }
+
+// ReturnUnknown fails with an in-doubt result on timeout.
 type ReturnUnknown struct{}
 
+// Action returns the timeout action.
 func (ReturnUnknown) Action() TimeoutAction { return ReturnUnknownAction }
-func (ReturnUnknown) Fallback() AckPolicy   { return nil }
 
+// Fallback returns nil; there is no fallback.
+func (ReturnUnknown) Fallback() AckPolicy { return nil }
+
+// Wait retries indefinitely on timeout.
 type Wait struct{}
 
+// Action returns the retry action.
 func (Wait) Action() TimeoutAction { return RetryAction }
-func (Wait) Fallback() AckPolicy   { return nil }
+
+// Fallback returns nil; there is no fallback.
+func (Wait) Fallback() AckPolicy { return nil }
 
 // Degrade is opt-in and its result is explicitly marked Degraded.
 type Degrade struct{ To AckPolicy }
 
+// Action returns the fallback action.
 func (Degrade) Action() TimeoutAction { return FallbackAction }
+
+// Fallback returns the degraded policy.
 func (d Degrade) Fallback() AckPolicy { return d.To }
 
+// Topology assigns each follower its direct upstream replication link.
 type Topology interface {
 	Links(primary string, followers []string) (map[string][]string, error)
 }
+
+// Direct links the primary to every follower.
 type Direct struct{}
 
+// Links maps the primary to all followers.
 func (Direct) Links(p string, f []string) (map[string][]string, error) {
 	return map[string][]string{p: append([]string(nil), f...)}, nil
 }
 
+// Cascading chains every follower in sequence, primary through the last leaf.
 type Cascading struct{}
 
+// Links chains each node to the next in the follower list.
 func (Cascading) Links(p string, f []string) (map[string][]string, error) {
 	out := map[string][]string{}
 	for _, id := range f {
@@ -149,6 +211,7 @@ func (Cascading) Links(p string, f []string) (map[string][]string, error) {
 	return out, nil
 }
 
+// pause waits briefly between retry attempts, aborting on cancellation.
 func pause(ctx context.Context) error {
 	timer := time.NewTimer(10 * time.Millisecond)
 	defer timer.Stop()

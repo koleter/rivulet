@@ -9,9 +9,15 @@ import (
 	"sync"
 )
 
+// ErrTopologyConflict is returned by CAS writers when the expected revision no
+// longer matches the stored topology.
 var ErrTopologyConflict = errors.New("topology revision conflict")
 
+// NodeInfo describes one physical node's contact endpoint.
 type NodeInfo struct{ ID, Endpoint string }
+
+// GroupInfo is the authoritative placement of one replication group: its
+// members, epoch, durability flag, in-flight switch and reconfiguration state.
 type GroupInfo struct {
 	ID, Primary            string
 	Epoch                  uint64
@@ -21,38 +27,52 @@ type GroupInfo struct {
 	Switch                 *SwitchIntent      `json:",omitempty"`
 	LastSwitch             *SwitchIntent      `json:",omitempty"` // publication receipt for the current epoch
 	Policy                 *ReplicationPolicy `json:",omitempty"`
-	ChangeID, LastChangeID string             `json:",omitempty"`
+	ChangeID, LastChangeID string             `json:",omitempty"` // active and last placement operation IDs
 }
+
+// SwitchIntent records one reserved failover: the fenced old primary, the
+// promoted successor, and the committed prefix that must survive.
 type SwitchIntent struct {
 	OldPrimary, NewPrimary        string
 	PreviousEpoch, RequiredCommit uint64
 }
+
+// RejoinStage is the resumable stage of a rejoin operation.
 type RejoinStage string
 
+// Rejoin stages, in execution order.
 const (
-	RejoinPlanned     RejoinStage = "planned"
-	RejoinFenced      RejoinStage = "fenced"
-	RejoinQuarantined RejoinStage = "quarantined"
-	RejoinSynced      RejoinStage = "synced"
-	RejoinActivating  RejoinStage = "activating"
-	RejoinDone        RejoinStage = "done"
+	RejoinPlanned     RejoinStage = "planned"     // persisted, no effects yet
+	RejoinFenced      RejoinStage = "fenced"      // old incarnation fenced
+	RejoinQuarantined RejoinStage = "quarantined" // recovery process started, isolated
+	RejoinSynced      RejoinStage = "synced"      // data synchronized, evidence recorded
+	RejoinActivating  RejoinStage = "activating"  // durable authorization, not yet exposed
+	RejoinDone        RejoinStage = "done"        // back to active follower
 )
 
+// RejoinPlan anchors one rejoin to a specific group, member and epochs.
 type RejoinPlan struct {
-	ID, Group, Node, Source string
-	Epoch, OldEpoch         uint64
+	ID, Group, Node, Source string // operation ID, group, member, and sync source
+	Epoch, OldEpoch         uint64 // current group epoch and the member's fenced epoch
 	RequireDurable          bool
 }
+
+// RejoinEvidence records the synchronization outcome used for activation.
 type RejoinEvidence struct {
-	Committed  uint64
-	Digest     string
-	Persistent bool
+	Committed  uint64 // committed position the member recovered to
+	Digest     string // state digest for diagnostics
+	Persistent bool   // whether the recovered state is durable
 }
+
+// RejoinOperation is the persisted, resumable state of one rejoin plan.
 type RejoinOperation struct {
 	Plan     RejoinPlan
 	Stage    RejoinStage
 	Evidence RejoinEvidence
 }
+
+// Topology is the immutable snapshot of nodes, groups, and in-flight
+// rejoin/placement operations, versioned by an increasing revision.
 type Topology struct {
 	Format     int
 	Revision   uint64
@@ -61,6 +81,8 @@ type Topology struct {
 	Rejoins    map[string]RejoinOperation
 	Placements map[string]PlacementOperation `json:",omitempty"`
 }
+
+// TopologyProvider serves read-only topology snapshots.
 type TopologyProvider interface {
 	Snapshot(context.Context) (Topology, error)
 }
@@ -69,16 +91,22 @@ type TopologyProvider interface {
 // consensus and sharing a FileStore between active writers is unsupported.
 type TopologyStore interface {
 	TopologyProvider
+	// CompareAndSwap persists next only when the stored revision still
+	// equals expected and the transition passes validation.
 	CompareAndSwap(context.Context, uint64, Topology) error
+	// Persistent reports whether stored topology survives restarts.
 	Persistent() bool
 }
 
+// CloneTopology deep-copies a topology through JSON round-tripping.
 func CloneTopology(t Topology) Topology {
 	b, _ := json.Marshal(t)
 	var copy Topology
 	_ = json.Unmarshal(b, &copy)
 	return copy
 }
+
+// stageNumber orders rejoin stages; 0 means unknown.
 func stageNumber(s RejoinStage) int {
 	switch s {
 	case RejoinPlanned:
@@ -96,6 +124,8 @@ func stageNumber(s RejoinStage) int {
 	}
 	return 0
 }
+
+// sameGroupMembers reports whether both groups cover the same member set.
 func sameGroupMembers(a, b GroupInfo) bool {
 	set := map[string]bool{a.Primary: true}
 	for _, id := range a.Followers {
@@ -111,6 +141,10 @@ func sameGroupMembers(a, b GroupInfo) bool {
 	}
 	return true
 }
+
+// ValidateTopology checks the full internal consistency of a snapshot: node
+// and group references, membership uniqueness, recovering members, switch
+// intents and receipts, and the coupling between placements and groups.
 func ValidateTopology(t Topology) error {
 	if t.Format != 1 || t.Revision == 0 || len(t.Nodes) == 0 || len(t.Groups) == 0 {
 		return fmt.Errorf("invalid topology header")
@@ -195,14 +229,19 @@ func ValidateTopology(t Topology) error {
 	return nil
 }
 
+// StaticTopology serves an in-memory topology that never changes. It is built
+// from Go structs instead of a store.
 type StaticTopology struct{ data Topology }
 
+// NewStaticTopology validates and freezes a snapshot for serving.
 func NewStaticTopology(t Topology) (*StaticTopology, error) {
 	if err := ValidateTopology(t); err != nil {
 		return nil, err
 	}
 	return &StaticTopology{data: CloneTopology(t)}, nil
 }
+
+// Snapshot returns a validated clone of the static topology.
 func (s *StaticTopology) Snapshot(ctx context.Context) (Topology, error) {
 	if err := ctx.Err(); err != nil {
 		return Topology{}, err
@@ -210,22 +249,30 @@ func (s *StaticTopology) Snapshot(ctx context.Context) (Topology, error) {
 	return CloneTopology(s.data), nil
 }
 
+// TopologyOptions configures a store-backed topology.
 type TopologyOptions struct {
-	Store    StateStore
-	ReadOnly bool
+	Store    StateStore // persisted topology image
+	ReadOnly bool       // rejects all CAS writes when true
 }
+
+// StoredTopology serves and updates topology images through a StateStore,
+// validating every snapshot and transition.
 type StoredTopology struct {
 	mu      sync.Mutex
 	options TopologyOptions
 	failed  error
 }
 
+// NewStoredTopology opens the topology view over its state store.
 func NewStoredTopology(o TopologyOptions) (*StoredTopology, error) {
 	if o.Store == nil {
 		return nil, fmt.Errorf("topology state store required")
 	}
 	return &StoredTopology{options: o}, nil
 }
+
+// load reads, unmarshals and validates the stored image; empty state yields
+// an empty (invalid) topology that writers replace with a first revision.
 func (s *StoredTopology) load() (Topology, error) {
 	b, err := s.options.Store.Load()
 	if err != nil {
@@ -240,6 +287,8 @@ func (s *StoredTopology) load() (Topology, error) {
 	}
 	return t, ValidateTopology(t)
 }
+
+// Snapshot returns a validated clone of the currently stored topology.
 func (s *StoredTopology) Snapshot(ctx context.Context) (Topology, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -248,7 +297,13 @@ func (s *StoredTopology) Snapshot(ctx context.Context) (Topology, error) {
 	}
 	return s.load()
 }
+
+// Persistent delegates to the underlying state store.
 func (s *StoredTopology) Persistent() bool { return s.options.Store.Persistent() }
+
+// CompareAndSwap validates and persists the transition when the stored
+// revision still matches expected. A failed save poisons the writer because
+// the persistence outcome is unknown.
 func (s *StoredTopology) CompareAndSwap(ctx context.Context, expected uint64, next Topology) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -277,6 +332,8 @@ func (s *StoredTopology) CompareAndSwap(ctx context.Context, expected uint64, ne
 }
 
 // ValidateTopologyTransition is shared by durable local and remote CAS stores.
+// It enforces revision arithmetic, full re-validation of next, and that group
+// membership, epoch, switch and operation state only ever move forward.
 func ValidateTopologyTransition(old Topology, expected uint64, next Topology) error {
 	if old.Revision != expected {
 		return ErrTopologyConflict

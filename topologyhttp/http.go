@@ -14,12 +14,15 @@ import (
 	"github.com/koleter/rivulet"
 )
 
+// reply is the JSON envelope exchanged by the handler and client.
 type reply struct {
 	Version  int
 	Topology rivulet.Topology
 	Error    string
 }
 
+// NewHandler builds the read-only GET endpoint that serves a validated
+// topology snapshot from provider, answering 503 on any error.
 func NewHandler(provider rivulet.TopologyProvider) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -45,18 +48,25 @@ func NewHandler(provider rivulet.TopologyProvider) http.Handler {
 	})
 }
 
+// ClientOptions configures the topology HTTP client.
 type ClientOptions struct {
-	URL  string
-	HTTP *http.Client
+	URL  string       // endpoint of the read-only topology service
+	HTTP *http.Client // optional custom client, defaults to 3s timeout
 }
+
+// Client fetches topology snapshots from the read-only HTTP service.
 type Client struct{ options ClientOptions }
 
+// NewClient creates a client, installing a default HTTP client when omitted.
 func NewClient(o ClientOptions) *Client {
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: 3 * time.Second}
 	}
 	return &Client{options: o}
 }
+
+// Snapshot fetches, decodes (bounded to 8 MiB) and validates the current
+// topology, failing on transport errors, non-200 replies or bad payloads.
 func (c *Client) Snapshot(ctx context.Context) (rivulet.Topology, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.options.URL, "/"), nil)
 	if err != nil {

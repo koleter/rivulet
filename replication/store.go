@@ -8,5 +8,8 @@ type MemoryStore = rivulet.MemoryStore
 type FileStore = rivulet.FileStore
 type FileStoreOptions = rivulet.FileStoreOptions
 
-func NewMemoryStore() *MemoryStore                         { return rivulet.NewMemoryStore() }
+// NewMemoryStore returns a volatile in-memory state store.
+func NewMemoryStore() *MemoryStore { return rivulet.NewMemoryStore() }
+
+// OpenFileStore opens a file-backed state store.
 func OpenFileStore(o FileStoreOptions) (*FileStore, error) { return rivulet.OpenFileStore(o) }

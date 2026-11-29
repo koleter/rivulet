@@ -21,6 +21,8 @@ type ConfigurationReplica interface {
 	ReleaseConfiguration(context.Context, rivulet.ConfigurationTicket) error
 }
 
+// configurationDigest fingerprints a configuration ticket so retries and
+// stored state can be compared durably.
 func configurationDigest(t rivulet.ConfigurationTicket) string {
 	return digest(struct {
 		Plan   rivulet.PlacementPlan
@@ -29,10 +31,16 @@ func configurationDigest(t rivulet.ConfigurationTicket) string {
 		Cut    uint64
 	}{t.Operation.Plan, t.Operation.Before, t.Node, t.Operation.RequiredCommit})
 }
+
+// recoveryPosition builds this node's current recovery anchor. The caller
+// must hold n.mu.
 func (n *Node) recoveryPosition() RecoveryAnchor {
 	d, _ := n.digestAt(n.image.Commit)
 	return RecoveryAnchor{Node: n.image.ID, Group: n.image.Group, Epoch: n.image.Epoch, Committed: n.image.Commit, Digest: d, Operation: n.image.PendingConfiguration}
 }
+
+// RecoveryPosition reports this node's durable committed boundary as a
+// recovery anchor.
 func (n *Node) RecoveryPosition(ctx context.Context) (RecoveryAnchor, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -44,6 +52,9 @@ func (n *Node) RecoveryPosition(ctx context.Context) (RecoveryAnchor, error) {
 	}
 	return n.recoveryPosition(), nil
 }
+
+// ProtectLog pins the retained log under a configuration operation so a
+// fenced recovery can still read the required committed prefix.
 func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -63,6 +74,8 @@ func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	n.image.RetentionFloor = n.image.Commit
 	return n.persist()
 }
+
+// ReleaseLog removes the log retention pin established by ProtectLog.
 func (n *Node) ReleaseLog(ctx context.Context, id string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -79,6 +92,9 @@ func (n *Node) ReleaseLog(ctx context.Context, id string) error {
 	n.image.RetentionFloor = 0
 	return n.persist()
 }
+
+// FreezeConfiguration discards the uncommitted suffix, records the pending
+// configuration operation, and returns the frozen recovery anchor.
 func (n *Node) FreezeConfiguration(ctx context.Context, id string, epoch uint64) (RecoveryAnchor, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -106,6 +122,10 @@ func (n *Node) FreezeConfiguration(ctx context.Context, id string, epoch uint64)
 	}
 	return n.recoveryPosition(), nil
 }
+
+// ExportCommittedDelta returns up to limit entries (and at most maxBytes of
+// payload) committed after the anchor's position, for configuration
+// synchronization.
 func (n *Node) ExportCommittedDelta(ctx context.Context, a RecoveryAnchor, limit, maxBytes int) (Frame, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -148,9 +168,15 @@ func (n *Node) ExportCommittedDelta(ctx context.Context, a RecoveryAnchor, limit
 	}
 	return frame, nil
 }
+
+// SyncConfiguration applies one configuration-synchronization frame on this
+// quarantined node during the pending configuration operation.
 func (n *Node) SyncConfiguration(ctx context.Context, id string, frame Frame) ([]Receipt, error) {
 	return n.syncFrame(ctx, frame, id)
 }
+
+// Configure installs a published configuration ticket, advancing the epoch
+// and role; promotion carries the new replication settings for primaries.
 func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, promotion *PrimaryOptions) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -213,6 +239,9 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	}
 	return n.persist()
 }
+
+// ReleaseConfiguration clears a published configuration ticket and any
+// retention pin it still owns.
 func (n *Node) ReleaseConfiguration(ctx context.Context, t rivulet.ConfigurationTicket) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -232,6 +261,9 @@ func (n *Node) ReleaseConfiguration(ctx context.Context, t rivulet.Configuration
 	}
 	return n.persist()
 }
+
+// restoreConfiguration validates the startup configuration ticket against
+// recovered state; loaded reports whether durable local state was found.
 func (n *Node) restoreConfiguration(loaded bool) error {
 	t := *n.options.Configuration
 	op := t.Operation

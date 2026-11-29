@@ -14,9 +14,13 @@ type MaintenanceState struct {
 	Epoch, PreviousEpoch, RequiredCommit uint64
 }
 
+// maintenanceState builds the durable evidence of a switch ticket; role is the
+// node's resulting role after the switch completes.
 func maintenanceState(t rivulet.SwitchTicket, role rivulet.Role) MaintenanceState {
 	return MaintenanceState{ID: t.ID(), Role: t.Role, ControlRole: role, Epoch: t.Epoch, PreviousEpoch: t.PreviousEpoch, RequiredCommit: t.RequiredCommit}
 }
+
+// validateMaintenance checks the maintenance proof embedded in metadata.
 func validateMaintenance(m LogMetadata) error {
 	s := m.Maintenance
 	if m.Role != rivulet.Maintenance {
@@ -30,6 +34,9 @@ func validateMaintenance(m LogMetadata) error {
 	}
 	return nil
 }
+
+// restoreMaintenance resumes or verifies a persisted switch at startup;
+// loaded reports whether durable local state was found.
 func (n *Node) restoreMaintenance(loaded bool) error {
 	t := *n.options.SwitchRecovery
 	if !loaded {
@@ -58,6 +65,9 @@ func (n *Node) restoreMaintenance(loaded bool) error {
 	i.Role = rivulet.Maintenance
 	return validateMaintenance(i.metadata())
 }
+
+// changeMaintenanceRole completes a role transition while the node remains
+// quarantined under its switch ticket.
 func (n *Node) changeMaintenanceRole(epoch uint64, role rivulet.Role, required uint64) error {
 	if err := n.storageAvailable(); err != nil {
 		return err

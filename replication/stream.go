@@ -17,24 +17,34 @@ type StreamMachine interface {
 	WriteSnapshot(io.Writer) error
 	ReadSnapshot(io.Reader) error
 }
+
+// StreamLogStore installs and opens streamed checkpoints without holding the
+// whole payload in memory.
 type StreamLogStore interface {
 	LogStore
 	InstallStream(LogState, io.Reader) error
 	OpenCheckpoint(Checkpoint) (io.ReadCloser, error)
 }
+
+// CheckpointFrame identifies one streamed checkpoint transfer.
 type CheckpointFrame struct {
 	Group      string
 	Epoch      uint64
 	Checkpoint Checkpoint
 }
+
+// CheckpointPeer is a peer that can receive a streamed checkpoint.
 type CheckpointPeer interface {
 	SyncCheckpoint(context.Context, CheckpointFrame, io.Reader) ([]Receipt, error)
 }
+
+// contextReader aborts reads when the context is canceled.
 type contextReader struct {
 	ctx context.Context
 	r   io.Reader
 }
 
+// Read fails immediately if the context is canceled.
 func (r contextReader) Read(b []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
@@ -42,17 +52,21 @@ func (r contextReader) Read(b []byte) (int, error) {
 	return r.r.Read(b)
 }
 
+// countWriter counts the bytes written through it.
 type countWriter struct {
 	w io.Writer
 	n int64
 }
 
+// Write forwards to the inner writer and accumulates the count.
 func (w *countWriter) Write(b []byte) (int, error) {
 	n, err := w.w.Write(b)
 	w.n += int64(n)
 	return n, err
 }
 
+// restoreStream restores a machine from a streamed checkpoint, verifying the
+// stream's size/checksum and that the machine reproduces the canonical state.
 func restoreStream(m StateMachine, reader io.Reader, c Checkpoint) error {
 	h := sha256.New()
 	limited := &io.LimitedReader{R: reader, N: c.Size + 1}
@@ -94,6 +108,9 @@ func restoreStream(m StateMachine, reader io.Reader, c Checkpoint) error {
 	}
 	return nil
 }
+
+// streamCheckpoint installs a streamed checkpoint, staging the snapshot in a
+// temp file before installing it into the log store.
 func (n *Node) streamCheckpoint(ctx context.Context, state LogState, sm StreamMachine, log StreamLogStore) error {
 	f, err := os.CreateTemp("", "dbplan-checkpoint-*")
 	if err != nil {
@@ -137,6 +154,8 @@ func (n *Node) streamCheckpoint(ctx context.Context, state LogState, sm StreamMa
 	n.persistedMeta = state.Metadata
 	return nil
 }
+
+// openCheckpoint returns a reader over a checkpoint payload, inline or streamed.
 func (n *Node) openCheckpoint(c Checkpoint) (io.ReadCloser, error) {
 	if !c.Streamed {
 		return io.NopCloser(bytes.NewReader(c.State)), nil

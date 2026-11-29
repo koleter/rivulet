@@ -17,6 +17,9 @@ import (
 	"github.com/koleter/rivulet/replication/httptransport"
 )
 
+// TestKVProcessHelper is not a standalone test: the parent test re-executes
+// this binary with DBPLAN_KV_CHILD=1 so each helper process runs serve()
+// against pre-allocated ports and a per-node data directory.
 func TestKVProcessHelper(t *testing.T) {
 	if os.Getenv("DBPLAN_KV_CHILD") != "1" {
 		return
@@ -31,6 +34,12 @@ func TestKVProcessHelper(t *testing.T) {
 	}
 }
 
+// TestIndependentKVProcessesKillRestartAndInterleavedShards launches three
+// real KV processes hosting three interleaved shards, then verifies:
+// checkpoint log collection is blocked while a replica is offline, the
+// restarted replica catches up and answers reads, all state survives a full
+// kill-and-restart cycle, idempotency evidence survives restarts, and a
+// follower never spontaneously accepts primary writes.
 func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

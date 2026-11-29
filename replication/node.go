@@ -11,11 +11,15 @@ import (
 	"time"
 )
 
+// Entry is one log record, hash-chained to its predecessor.
 type Entry struct {
 	LSN, Epoch       uint64
 	Previous, Digest string
 	Data             []byte
 }
+
+// Frame is one replication message: a probe, a full snapshot install, or a
+// log delta with a commit boundary.
 type Frame struct {
 	Group          string
 	Epoch          uint64
@@ -26,16 +30,21 @@ type Frame struct {
 	Probe          bool
 	Snapshot       []byte
 }
+
+// Status reports a replica's identity, role, and replication positions.
 type Status = rivulet.Status
 
+// Peer is a downstream replication receiver.
 type Peer interface {
 	Sync(context.Context, Frame) ([]Receipt, error)
 }
+
+// Options configures one node and is frozen once New returns.
 type Options struct {
 	ID, Group         string
 	Epoch             uint64
 	Role              rivulet.Role
-	RejoinID          string
+	RejoinID          string // operation ID that quarantines a recovering replica
 	SwitchRecovery    *rivulet.SwitchTicket
 	LogStore          LogStore // preferred incremental backend; Store is a legacy/migration source
 	BatchEntries      int
@@ -57,6 +66,8 @@ type Options struct {
 	Promotion         *PrimaryOptions
 	Configuration     *rivulet.ConfigurationTicket
 }
+
+// PrimaryOptions are the replication settings installed on promotion.
 type PrimaryOptions struct {
 	Members       []string
 	Downstream    []Peer
@@ -64,9 +75,12 @@ type PrimaryOptions struct {
 	AckCondition  Condition
 	TimeoutPolicy TimeoutPolicy
 }
+
+// diskImage is the durable replication image: the checkpoint at Base plus the
+// contiguous in-memory suffix after it.
 type diskImage struct {
 	Maintenance                                                             MaintenanceState
-	Version                                                                 int
+	Version                                                                 int // image format version: 2 legacy whole-state, 3 incremental log
 	ID, Group                                                               string
 	Epoch                                                                   uint64
 	Role                                                                    rivulet.Role
@@ -75,35 +89,39 @@ type diskImage struct {
 	RejoinDigest                                                            string `json:",omitempty"`
 	Entries                                                                 []Entry
 	Commit                                                                  uint64
-	State                                                                   []byte
-	Base                                                                    uint64
+	State                                                                   []byte // legacy whole-state snapshot, verified against replay
+	Base                                                                    uint64 // checkpoint index; 0 means no checkpoint
 	BaseEpoch                                                               uint64
 	BaseDigest                                                              string
 	BaseState                                                               []byte
 	BaseChecksum                                                            string
-	BaseStreamed                                                            bool   `json:",omitempty"`
+	BaseStreamed                                                            bool   `json:",omitempty"` // checkpoint payload lives in the log backend, not inline
 	BaseSize                                                                int64  `json:",omitempty"`
 	PendingConfiguration, ConfigurationID, ConfigurationDigest, RetentionID string `json:",omitempty"`
 	RetentionFloor                                                          uint64 `json:",omitempty"`
 	RestoredArchive                                                         string `json:",omitempty"`
 }
+
+// Node hosts one replication role for one group.
 type Node struct {
 	mu                         sync.Mutex
 	options                    Options
 	image                      diskImage
 	machine                    StateMachine
 	closed                     bool
-	failed                     error
-	persisted                  uint64
-	persistedMeta              LogMetadata
-	indexed                    bool
-	tail                       uint64
+	failed                     error       // sticky storage failure; the node must be restarted
+	persisted                  uint64      // highest LSN durably written to the log store
+	persistedMeta              LogMetadata // last metadata known written to the log store
+	indexed                    bool        // LogStore implements IndexedLogStore (bounded replay)
+	tail                       uint64      // last LSN when indexed; entries live on disk
 	cache                      map[uint64]Entry
-	cacheOrder                 []uint64
+	cacheOrder                 []uint64 // LRU order of cached entry LSNs
 	cacheBytes                 int
-	replayEntries, replayBytes uint64
+	replayEntries, replayBytes uint64 // usage measured by the last replay
 }
 
+// New opens a node, restoring state from its log store (or legacy store) and
+// validating the configured role and policies.
 func New(o Options) (*Node, error) {
 	if o.ID == "" || o.Group == "" || o.Epoch == 0 || (o.Store == nil && o.LogStore == nil) || o.NewStateMachine == nil {
 		return nil, fmt.Errorf("id, group, epoch, log store (or legacy store) and state-machine factory required")
@@ -193,6 +211,8 @@ func New(o Options) (*Node, error) {
 	}
 	return n, nil
 }
+
+// storageAvailable reports whether control-plane operations can proceed.
 func (n *Node) storageAvailable() error {
 	if health, ok := n.machine.(interface{ Failure() error }); ok && health.Failure() != nil {
 		n.failed = health.Failure()
@@ -206,6 +226,8 @@ func (n *Node) storageAvailable() error {
 	return nil
 }
 
+// available reports whether data-plane operations can proceed; quarantined or
+// configuration-pending replicas reject them.
 func (n *Node) available() error {
 	if err := n.storageAvailable(); err != nil {
 		return err
@@ -232,6 +254,9 @@ func (n *Node) ExecuteAtEpoch(ctx context.Context, data []byte, epoch uint64) (R
 	}
 	return n.execute(ctx, data, epoch)
 }
+
+// execute appends, persists, and commits data; a nonzero epoch fences stale
+// coordinators.
 func (n *Node) execute(ctx context.Context, data []byte, epoch uint64) (Result, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -276,12 +301,17 @@ func (n *Node) execute(ctx context.Context, data []byte, epoch uint64) (Result, 
 func (n *Node) Query(ctx context.Context, query []byte) (Result, error) {
 	return n.query(ctx, query, 0)
 }
+
+// QueryAtEpoch rejects a stale coordinator under the same lock as the query.
 func (n *Node) QueryAtEpoch(ctx context.Context, query []byte, epoch uint64) (Result, error) {
 	if epoch == 0 {
 		return Result{}, E(Invalid, "epoch required")
 	}
 	return n.query(ctx, query, epoch)
 }
+
+// query runs a primary query after the configured barrier; a nonzero epoch
+// fences stale coordinators.
 func (n *Node) query(ctx context.Context, query []byte, epoch uint64) (Result, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -303,6 +333,9 @@ func (n *Node) query(ctx context.Context, query []byte, epoch uint64) (Result, e
 	data, err := n.machine.Query(bytes.Clone(query))
 	return Result{Data: bytes.Clone(data)}, err
 }
+
+// commit applies the uncommitted prefix through target LSN and publishes it
+// after replication confirmation.
 func (n *Node) commit(ctx context.Context) (Result, error) {
 	target := n.last()
 	policy := n.options.AckPolicy
@@ -345,9 +378,16 @@ func (n *Node) commit(ctx context.Context) (Result, error) {
 	return result, nil
 }
 
+// appendedDurable requires the durable cursor to cover the appended, not yet
+// committed, tail.
 type appendedDurable struct{ Durable }
 
+// Met reports whether the receipt proves the appended prefix is durable.
 func (appendedDurable) Met(a Receipt, l uint64) bool { return a.ID != "" && a.Durable >= l }
+
+// await ships until the policy and condition are satisfied at target LSN,
+// applying the timeout policy between attempts. It returns the effective
+// policy.
 func (n *Node) await(ctx context.Context, policy AckPolicy, condition Condition, target uint64) (AckPolicy, error) {
 	for {
 		if policy.Satisfied(n.options.Members, nil, condition, target) {
@@ -381,6 +421,8 @@ func (n *Node) await(ctx context.Context, policy AckPolicy, condition Condition,
 		}
 	}
 }
+
+// shipOnce performs a single bounded shipping attempt.
 func (n *Node) shipOnce(ctx context.Context, p AckPolicy, c Condition, l uint64) bool {
 	attempt, cancel := context.WithTimeout(ctx, n.options.Timeout)
 	defer cancel()
@@ -406,12 +448,17 @@ func (n *Node) Flush(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Status reports the node's current identity, role, and positions.
 func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r := n.receipt()
 	return Status{ID: n.image.ID, Group: n.image.Group, Role: n.image.Role, Epoch: n.image.Epoch, Last: r.Received, Received: r.Received, Durable: r.Durable, Applied: r.Applied, Checkpoint: n.image.Base, Committed: r.Committed, Persistent: persistent(n.options), Available: n.available() == nil, RejoinID: n.image.RejoinID, ControlReady: n.storageAvailable() == nil, ControlRole: n.image.Maintenance.ControlRole, SwitchID: n.image.Maintenance.ID, PendingConfiguration: n.image.PendingConfiguration, ConfigurationID: n.image.ConfigurationID, RetentionID: n.image.RetentionID}
 }
+
+// Read runs a query after the configured barrier; a follower waits until its
+// applied commit reaches minLSN.
 func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -443,6 +490,9 @@ func (n *Node) ChangeRole(epoch uint64, role rivulet.Role, required uint64) erro
 	}
 	return n.changeRole(epoch, role, required)
 }
+
+// changeRole validates and persists a role/epoch transition, discarding the
+// uncommitted suffix and installing promotion options for new primaries.
 func (n *Node) changeRole(epoch uint64, role rivulet.Role, required uint64) error {
 	if n.image.PendingConfiguration != "" {
 		return E(Conflict, "configuration publication pending")
@@ -491,6 +541,8 @@ func (n *Node) changeRole(epoch uint64, role rivulet.Role, required uint64) erro
 	}
 	return n.persist()
 }
+
+// Close releases the node's log store; every later operation fails.
 func (n *Node) Close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()

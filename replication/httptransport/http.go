@@ -19,15 +19,20 @@ import (
 	rep "github.com/koleter/rivulet/replication"
 )
 
+// failure is the JSON body of an error response.
 type failure struct{ Error *rep.Error }
 
+// ClientOptions configure a replication HTTP client.
 type ClientOptions struct {
-	URLs  []string
+	URLs  []string // candidate endpoints, tried in order by Execute
 	Group string
 	HTTP  *http.Client
 }
+
+// Client is an HTTP transport to one group's nodes.
 type Client struct{ options ClientOptions }
 
+// NewClient builds a client, defaulting to an HTTP client with a 3s timeout.
 func NewClient(o ClientOptions) *Client {
 	o.URLs = append([]string(nil), o.URLs...)
 	if o.HTTP == nil {
@@ -35,6 +40,8 @@ func NewClient(o ClientOptions) *Client {
 	}
 	return &Client{o}
 }
+
+// request performs one JSON RPC, decoding a coded error body or the response.
 func (c *Client) request(ctx context.Context, base, method, path string, input, output any) error {
 	var b []byte
 	var err error
@@ -63,6 +70,9 @@ func (c *Client) request(ctx context.Context, base, method, path string, input, 
 	}
 	return json.NewDecoder(io.LimitReader(response.Body, 32*1024*1024)).Decode(output)
 }
+
+// Execute runs a command, trying each URL in order until one succeeds or a
+// non-not-primary error is returned.
 func (c *Client) Execute(ctx context.Context, command []byte) (rep.Result, error) {
 	var result rep.Result
 	var last error = rep.E(rep.Unavailable, "no endpoints")
@@ -82,6 +92,8 @@ func (c *Client) Execute(ctx context.Context, command []byte) (rep.Result, error
 	}
 	return result, last
 }
+
+// Sync sends a replication frame to the single configured replica endpoint.
 func (c *Client) Sync(ctx context.Context, f rep.Frame) ([]rep.Receipt, error) {
 	if len(c.options.URLs) != 1 {
 		return nil, fmt.Errorf("replication endpoint must identify one node")
@@ -90,6 +102,8 @@ func (c *Client) Sync(ctx context.Context, f rep.Frame) ([]rep.Receipt, error) {
 	err := c.request(ctx, c.options.URLs[0], "POST", "/replicate", f, &acks)
 	return acks, err
 }
+
+// Status fetches status from the single configured endpoint.
 func (c *Client) Status(ctx context.Context) (rep.Status, error) {
 	var out rep.Status
 	if len(c.options.URLs) != 1 {
@@ -98,6 +112,9 @@ func (c *Client) Status(ctx context.Context) (rep.Status, error) {
 	err := c.request(ctx, c.options.URLs[0], "GET", "/status", nil, &out)
 	return out, err
 }
+
+// Read runs a follower read requiring minimum LSN min on the single
+// configured endpoint.
 func (c *Client) Read(ctx context.Context, command []byte, min uint64) (rep.Result, error) {
 	var result rep.Result
 	if len(c.options.URLs) != 1 {
@@ -106,6 +123,9 @@ func (c *Client) Read(ctx context.Context, command []byte, min uint64) (rep.Resu
 	err := c.request(ctx, c.options.URLs[0], "POST", "/read?min_lsn="+strconv.FormatUint(min, 10), command, &result)
 	return result, err
 }
+
+// Snapshot downloads the whole-image snapshot from the single configured
+// endpoint.
 func (c *Client) Snapshot(ctx context.Context) ([]byte, error) {
 	var out []byte
 	if len(c.options.URLs) != 1 {
@@ -114,6 +134,8 @@ func (c *Client) Snapshot(ctx context.Context) ([]byte, error) {
 	err := c.request(ctx, c.options.URLs[0], "GET", "/snapshot", nil, &out)
 	return out, err
 }
+
+// Install uploads a whole-image snapshot to the single configured endpoint.
 func (c *Client) Install(ctx context.Context, b []byte) error {
 	var out struct{}
 	if len(c.options.URLs) != 1 {
@@ -122,6 +144,7 @@ func (c *Client) Install(ctx context.Context, b []byte) error {
 	return c.request(ctx, c.options.URLs[0], "POST", "/snapshot", b, &out)
 }
 
+// ServerOptions configure the HTTP server.
 type ServerOptions struct {
 	Address     string
 	Listener    net.Listener
@@ -129,12 +152,15 @@ type ServerOptions struct {
 	Middleware  func(http.Handler) http.Handler
 	AllowRejoin bool
 }
+
+// Server hosts group nodes over HTTP.
 type Server struct {
 	server   *http.Server
 	listener net.Listener
-	Errors   chan error
+	Errors   chan error // receives Serve failures
 }
 
+// Start begins serving the configured groups over HTTP.
 func Start(o ServerOptions) (*Server, error) {
 	listener := o.Listener
 	var err error
@@ -260,7 +286,11 @@ func Start(o ServerOptions) (*Server, error) {
 	}()
 	return s, nil
 }
+
+// URL returns the server's base URL.
 func (s *Server) URL() string { return "http://" + s.listener.Addr().String() }
+
+// Close gracefully shuts the server down, force-closing on failure.
 func (s *Server) Close(ctx context.Context) error {
 	err := s.server.Shutdown(ctx)
 	if err != nil {
@@ -268,6 +298,8 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	return err
 }
+
+// decode decodes exactly one bounded JSON value from the request body.
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024*1024)
 	defer r.Body.Close()
@@ -282,12 +314,15 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	}
 	return nil
 }
+
+// write writes one JSON response with the given status.
 func write(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// Query runs a primary query on the single configured endpoint.
 func (c *Client) Query(ctx context.Context, data []byte) (rep.Result, error) {
 	var out rep.Result
 	if len(c.options.URLs) != 1 {
@@ -297,6 +332,7 @@ func (c *Client) Query(ctx context.Context, data []byte) (rep.Result, error) {
 	return out, err
 }
 
+// Checkpoint triggers a checkpoint on the single configured endpoint.
 func (c *Client) Checkpoint(ctx context.Context) error {
 	if len(c.options.URLs) != 1 {
 		return fmt.Errorf("one endpoint required")
@@ -304,6 +340,8 @@ func (c *Client) Checkpoint(ctx context.Context) error {
 	var out struct{}
 	return c.request(ctx, c.options.URLs[0], "POST", "/checkpoint", nil, &out)
 }
+
+// Flush triggers a flush on the single configured endpoint.
 func (c *Client) Flush(ctx context.Context) error {
 	if len(c.options.URLs) != 1 {
 		return fmt.Errorf("one endpoint required")

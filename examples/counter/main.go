@@ -1,3 +1,16 @@
+// Command counter demonstrates one-primary/two-follower replication over real
+// TCP using the optional HTTP transport.
+//
+// It starts two follower Nodes ("f1" and "f2"), each exposing its replication
+// endpoint through an httptransport.Server, then creates a primary Node that
+// streams commands downstream with the All ACK policy on the Applied
+// condition. Two idempotent Execute calls commit a total delta of 84, and the
+// final counter value is read from every node to show that all replicas
+// converged to the same committed state.
+//
+// Run from the module root:
+//
+//	GOWORK=off go run ./examples/counter
 package main
 
 import (
@@ -20,6 +33,9 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// run builds the three-node cluster, executes two commands, and prints the
+// counter value observed by each node.
 func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

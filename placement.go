@@ -7,12 +7,14 @@ import (
 	"reflect"
 )
 
+// ReplicationPolicy declares the ACK strategy of a placement plan.
 type ReplicationPolicy struct {
-	Kind      string
-	Count     int
-	Condition string
+	Kind      string // "count" (N ACKs) or "all" (every follower)
+	Count     int    // follower ACKs required when Kind is "count"
+	Condition string // "received", "durable" or "applied"
 }
 
+// Validate checks the policy shape against the follower set.
 func (p ReplicationPolicy) Validate(followers []string) error {
 	if p.Kind != "count" && p.Kind != "all" {
 		return fmt.Errorf("placement supports count/all ACK policies")
@@ -26,38 +28,50 @@ func (p ReplicationPolicy) Validate(followers []string) error {
 	return nil
 }
 
+// PlacementPlan is one whole-group relocation: the desired primary, follower
+// set, and ACK policy, anchored to the current group epoch.
 type PlacementPlan struct {
 	ID, Group, Primary string
 	Followers          []string
-	ExpectedEpoch      uint64
-	Policy             ReplicationPolicy
-	AllowWeaken        bool
+	ExpectedEpoch      uint64            // epoch the plan was built against
+	Policy             ReplicationPolicy // ACK policy after the change
+	AllowWeaken        bool              // explicitly permits lowering ACK strength
 }
+
+// PlacementStage is the resumable stage of a placement operation.
 type PlacementStage string
 
+// Placement stages, in execution order.
 const (
-	PlacementCopying   PlacementStage = "copying"
-	PlacementFreezing  PlacementStage = "freezing"
-	PlacementCutover   PlacementStage = "cutover"
-	PlacementPublished PlacementStage = "published"
-	PlacementDone      PlacementStage = "done"
+	PlacementCopying   PlacementStage = "copying"   // build new replicas while old set keeps acknowledging
+	PlacementFreezing  PlacementStage = "freezing"  // fix the final committed position and catch up targets
+	PlacementCutover   PlacementStage = "cutover"   // configure new roles on each node
+	PlacementPublished PlacementStage = "published" // publication receipt persisted
+	PlacementDone      PlacementStage = "done"      // finished and reclaimable
 )
 
+// PlacementOperation is the persisted, resumable state of one plan.
 type PlacementOperation struct {
 	Plan           PlacementPlan
-	Before         GroupInfo
+	Before         GroupInfo // group snapshot the plan was validated against
 	Stage          PlacementStage
-	RequiredCommit uint64
+	RequiredCommit uint64 // frozen committed position from the freeze stage
 }
+
+// ConfigurationTicket describes one node's role in an active placement.
 type ConfigurationTicket struct {
 	Operation PlacementOperation
 	Node      string
 	Published bool
 }
 
+// Role returns the role the node is supposed to hold under the operation.
 func (t ConfigurationTicket) Role() Role { return t.Operation.TargetRole(t.Node) }
+
+// ID returns the placement operation ID.
 func (t ConfigurationTicket) ID() string { return t.Operation.Plan.OperationID() }
 
+// PlacementStageNumber orders stages; 0 means unknown.
 func PlacementStageNumber(s PlacementStage) int {
 	switch s {
 	case PlacementCopying:
@@ -73,11 +87,20 @@ func PlacementStageNumber(s PlacementStage) int {
 	}
 	return 0
 }
+
+// OperationID returns the topology-facing identifier of the plan.
 func (p PlacementPlan) OperationID() string { return "placement:" + p.ID }
-func (p PlacementPlan) Members() []string   { return append([]string{p.Primary}, p.Followers...) }
+
+// Members returns primary and followers of the desired set.
+func (p PlacementPlan) Members() []string { return append([]string{p.Primary}, p.Followers...) }
+
+// OldMembers returns primary and followers of the pre-operation set.
 func (o PlacementOperation) OldMembers() []string {
 	return append([]string{o.Before.Primary}, o.Before.Followers...)
 }
+
+// TargetRole returns the role the node should hold after the change; nodes
+// outside the desired set are Recovering.
 func (o PlacementOperation) TargetRole(node string) Role {
 	if node == o.Plan.Primary {
 		return Primary
@@ -89,6 +112,8 @@ func (o PlacementOperation) TargetRole(node string) Role {
 	}
 	return Recovering
 }
+
+// Contains reports whether id appears in ids.
 func Contains(ids []string, id string) bool {
 	for _, v := range ids {
 		if v == id {
@@ -97,6 +122,10 @@ func Contains(ids []string, id string) bool {
 	}
 	return false
 }
+
+// ValidatePlacement checks that the operation is self-consistent with the
+// topology: known nodes, distinct replica set, declared policy, a quiet group,
+// and no silent weakening of ACK requirements.
 func ValidatePlacement(t Topology, o PlacementOperation) error {
 	p := o.Plan
 	if p.ID == "" || len(p.ID) > 96 || p.Group == "" || p.ExpectedEpoch == 0 || p.ExpectedEpoch == ^uint64(0) || o.Before.ID != p.Group || o.Before.Epoch != p.ExpectedEpoch || t.Nodes[p.Primary].ID == "" || PlacementStageNumber(o.Stage) == 0 || o.Before.Switch != nil || len(o.Before.Recovering) > 0 || o.Before.ChangeID != "" {
@@ -131,9 +160,13 @@ func ValidatePlacement(t Topology, o PlacementOperation) error {
 	}
 	return nil
 }
+
+// samePlacementPlan reports whether two operations share plan and before-state.
 func samePlacementPlan(a, b PlacementOperation) bool {
 	return reflect.DeepEqual(a.Plan, b.Plan) && reflect.DeepEqual(a.Before, b.Before)
 }
+
+// DesiredGroup materializes the group info the operation aims to produce.
 func DesiredGroup(o PlacementOperation) GroupInfo {
 	g := o.Before
 	g.Primary = o.Plan.Primary
@@ -147,6 +180,8 @@ func DesiredGroup(o PlacementOperation) GroupInfo {
 	g.ChangeID = o.Plan.ID
 	return g
 }
+
+// SameDesiredGroup reports whether g already equals the operation's target.
 func SameDesiredGroup(g GroupInfo, o PlacementOperation) bool {
 	want := DesiredGroup(o)
 	return g.ID == want.ID && g.Primary == want.Primary && g.Epoch == want.Epoch && reflect.DeepEqual(g.Followers, want.Followers) && reflect.DeepEqual(g.Policy, want.Policy) && g.RequireDurable == want.RequireDurable
@@ -155,18 +190,30 @@ func SameDesiredGroup(g GroupInfo, o PlacementOperation) bool {
 // PlacementBackend copies before freezing, then performs bounded catch-up and
 // role/configuration publication. Effects must be idempotent under OperationID.
 type PlacementBackend interface {
+	// Prepare provisions the new replica set while the old set still serves.
 	Prepare(context.Context, PlacementOperation) error
+	// Quiesce waits for queued effects of the operation to settle.
 	Quiesce(context.Context, string) error
+	// Freeze fixes the final committed position and catches targets up.
 	Freeze(context.Context, PlacementOperation) (uint64, error)
+	// Configure installs new roles on each node of the desired set.
 	Configure(context.Context, PlacementOperation) error
+	// Publish makes the new authoritative topology visible to the nodes.
 	Publish(context.Context, PlacementOperation) error
+	// Finish releases remaining quarantines and write barriers.
 	Finish(context.Context, PlacementOperation) error
 }
+
+// PlacementController drives placement plans through the topology store and
+// the application backend, one resumable stage at a time.
 type PlacementController struct {
 	Store   TopologyStore
 	Backend PlacementBackend
 }
 
+// Begin registers a new placement (or resumes the existing one for the same
+// ID) and starts executing it. It rejects parallel placements and reused IDs
+// with different plans.
 func (c PlacementController) Begin(ctx context.Context, p PlacementPlan) (PlacementOperation, error) {
 	if c.Store == nil || c.Backend == nil {
 		return PlacementOperation{}, fmt.Errorf("placement store and backend required")
@@ -213,6 +260,10 @@ func (c PlacementController) Begin(ctx context.Context, p PlacementPlan) (Placem
 	}
 	return c.Resume(ctx, p.ID)
 }
+
+// Resume advances the placement through its remaining stages. Each stage runs
+// backend effects first and persists the stage transition afterwards, so a
+// crash between effect and persist only replays an idempotent step.
 func (c PlacementController) Resume(ctx context.Context, id string) (PlacementOperation, error) {
 	for {
 		if err := CheckOwnership(ctx); err != nil {
@@ -228,20 +279,23 @@ func (c PlacementController) Resume(ctx context.Context, id string) (PlacementOp
 		}
 		next := op
 		switch op.Stage {
-		// 先复制新副本，写入仍按原成员确认；最后建立持久写屏障。
+		// Copy new replicas first; writes still acknowledge on the old set.
+		// The durable write barrier is established last.
 		case PlacementCopying:
 			if err = c.Backend.Prepare(ctx, op); err == nil {
 				err = c.Backend.Quiesce(ctx, op.Plan.OperationID())
 			}
 			next.Stage = PlacementFreezing
-		// 固定最终提交位置并追赶全部目标，再把新 epoch 和意图一起 CAS。
+		// Fix the final committed position and catch every target up, then
+		// CAS the new epoch and intent together.
 		case PlacementFreezing:
 			next.RequiredCommit, err = c.Backend.Freeze(ctx, op)
 			next.Stage = PlacementCutover
 			if err == nil {
 				t.Groups[op.Plan.Group] = DesiredGroup(next)
 			}
-		// 角色配置可逐节点重试，权威拓扑尚未发布时节点保持隔离。
+		// Role configuration can be retried per node; nodes stay fenced
+		// until the authoritative topology is published.
 		case PlacementCutover:
 			err = c.Backend.Configure(ctx, op)
 			next.Stage = PlacementPublished
@@ -251,7 +305,8 @@ func (c PlacementController) Resume(ctx context.Context, id string) (PlacementOp
 				g.LastChangeID = id
 				t.Groups[g.ID] = g
 			}
-		// 发布收据已持久化，才允许各副本解除隔离与域写屏障。
+		// Only after the publication receipt is persisted may replicas
+		// drop their quarantines and domain write barriers.
 		case PlacementPublished:
 			if err = c.Backend.Publish(ctx, op); err == nil {
 				err = c.Backend.Finish(ctx, op)

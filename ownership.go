@@ -12,26 +12,41 @@ type ManagementOwnership interface {
 }
 
 // ScopedOwnership can cancel an operation when distributed ownership is lost.
+// It returns a derived context that fails when ownership is revoked.
 type ScopedOwnership interface {
 	AcquireScoped(context.Context) (context.Context, func() error, error)
 }
+
+// ManagementToken identifies the current ownership scope carried in a context.
 type ManagementToken struct {
 	Domain              string
 	Generation, Session uint64
 }
+
+// ownershipScope is the value stored in contexts holding a token and its
+// revocation check.
 type ownershipScope struct {
 	token ManagementToken
 	check func(context.Context) error
 }
+
+// ownershipKey is the unexported context key for ownership scopes.
 type ownershipKey struct{}
 
+// WithManagementToken attaches an ownership token and revocation check to a
+// context so library operations can verify they still hold ownership.
 func WithManagementToken(ctx context.Context, token ManagementToken, check func(context.Context) error) context.Context {
 	return context.WithValue(ctx, ownershipKey{}, ownershipScope{token, check})
 }
+
+// Token returns the management token carried by ctx, if any.
 func Token(ctx context.Context) ManagementToken {
 	scope, _ := ctx.Value(ownershipKey{}).(ownershipScope)
 	return scope.token
 }
+
+// CheckOwnership reports whether the context's ownership scope is still valid;
+// contexts without a scope are considered owned by the caller.
 func CheckOwnership(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -42,6 +57,9 @@ func CheckOwnership(ctx context.Context) error {
 	}
 	return nil
 }
+
+// AcquireManagement acquires ownership and returns a derived context that
+// carries the ownership scope when the implementation supports it.
 func AcquireManagement(ctx context.Context, o ManagementOwnership) (context.Context, func() error, error) {
 	if scoped, ok := o.(ScopedOwnership); ok {
 		return scoped.AcquireScoped(ctx)
@@ -53,7 +71,11 @@ func AcquireManagement(ctx context.Context, o ManagementOwnership) (context.Cont
 // MemoryOwnership coordinates goroutines in one process only.
 type MemoryOwnership struct{ token chan struct{} }
 
+// NewMemoryOwnership creates a single-process ownership lock.
 func NewMemoryOwnership() *MemoryOwnership { return &MemoryOwnership{token: make(chan struct{}, 1)} }
+
+// Acquire takes the process-local lock, honoring context cancellation. The
+// returned release is safe to call once.
 func (o *MemoryOwnership) Acquire(ctx context.Context) (func() error, error) {
 	select {
 	case o.token <- struct{}{}:

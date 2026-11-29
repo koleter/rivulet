@@ -14,14 +14,19 @@ import (
 	"time"
 )
 
+// ErrTransferBudget is returned when a recovery transfer exceeds its
+// configured byte budget.
 var ErrTransferBudget = errors.New("recovery transfer budget exceeded")
 
+// TransferOptions bounds a recovery archive transfer. Zero values are
+// unlimited.
 type TransferOptions struct {
-	BytesPerSecond int64 `json:"bytes_per_second,omitempty"`
-	MaxBytes       int64 `json:"max_bytes,omitempty"`
+	BytesPerSecond int64 `json:"bytes_per_second,omitempty"` // streaming rate limit; 0 disables pacing
+	MaxBytes       int64 `json:"max_bytes,omitempty"`        // total byte budget; 0 is unlimited
 	Concurrency    int   `json:"concurrency,omitempty"`
 }
 
+// Validate rejects negative transfer options.
 func (o TransferOptions) Validate() error {
 	if o.BytesPerSecond < 0 || o.MaxBytes < 0 || o.Concurrency < 0 {
 		return fmt.Errorf("invalid transfer budget")
@@ -29,13 +34,15 @@ func (o TransferOptions) Validate() error {
 	return nil
 }
 
+// Archive describes a streamed recovery snapshot; the payload itself travels
+// on the reader returned beside it.
 type Archive struct {
-	Origin        string `json:",omitempty"`
-	Format        int
-	Source, Group string
-	Epoch         uint64
-	Checkpoint    Checkpoint
-	Anchor        *RecoveryAnchor `json:",omitempty"`
+	Origin        string          `json:",omitempty"` // identity of the restore this archive came from
+	Format        int             // archive format version; currently 1
+	Source, Group string          // archive source node and its group
+	Epoch         uint64          // source epoch at archive time
+	Checkpoint    Checkpoint      // committed boundary plus payload size/checksum
+	Anchor        *RecoveryAnchor `json:",omitempty"` // fenced recovery target/authority proof
 }
 
 // RecoveryArchiver is optional; old byte-slice APIs remain source compatible.
@@ -43,11 +50,15 @@ type RecoveryArchiver interface {
 	OpenRecoveryArchive(context.Context, *RecoveryAnchor, TransferOptions) (Archive, io.ReadCloser, error)
 	InstallRecoveryArchive(context.Context, Archive, io.Reader, TransferOptions) error
 }
+
+// archiveStage buffers an archive payload in a temp file or in memory.
 type archiveStage struct {
-	file   *os.File
-	memory *bytes.Buffer
+	file   *os.File      // non-nil when staged on disk
+	memory *bytes.Buffer // non-nil when staged in memory
 }
 
+// stageArchive creates a staging buffer, backed by a temp file when disk is
+// true.
 func stageArchive(disk bool) (*archiveStage, error) {
 	s := &archiveStage{}
 	if disk {
@@ -61,12 +72,16 @@ func stageArchive(disk bool) (*archiveStage, error) {
 	}
 	return s, nil
 }
+
+// Write appends b to the active staging buffer.
 func (s *archiveStage) Write(b []byte) (int, error) {
 	if s.file != nil {
 		return s.file.Write(b)
 	}
 	return s.memory.Write(b)
 }
+
+// reader rewinds the staging buffer so its contents can be read back.
 func (s *archiveStage) reader() (io.Reader, error) {
 	if s.file != nil {
 		_, err := s.file.Seek(0, io.SeekStart)
@@ -74,6 +89,8 @@ func (s *archiveStage) reader() (io.Reader, error) {
 	}
 	return bytes.NewReader(s.memory.Bytes()), nil
 }
+
+// Close releases the staging buffer, removing any temp file.
 func (s *archiveStage) Close() error {
 	if s.file == nil {
 		return nil
@@ -82,13 +99,16 @@ func (s *archiveStage) Close() error {
 	return errors.Join(s.file.Close(), os.Remove(name))
 }
 
+// stagedReader pairs a stage reader with the stage's cleanup.
 type stagedReader struct {
 	io.Reader
 	stage *archiveStage
 }
 
+// Close releases the underlying stage.
 func (r *stagedReader) Close() error { return r.stage.Close() }
 
+// budgetWriter enforces a byte budget and hashes every byte written.
 type budgetWriter struct {
 	ctx        context.Context
 	w          io.Writer
@@ -96,6 +116,7 @@ type budgetWriter struct {
 	max, total int64
 }
 
+// Write writes b unless the budget is exhausted, updating the running hash.
 func (w *budgetWriter) Write(b []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
@@ -109,6 +130,7 @@ func (w *budgetWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// pacedReader throttles a reader to a configured bytes-per-second rate.
 type pacedReader struct {
 	ctx         context.Context
 	r           io.Reader
@@ -116,6 +138,8 @@ type pacedReader struct {
 	start       time.Time
 }
 
+// Read returns at most 64 KiB per call, delaying until the cumulative byte
+// count is within the configured rate.
 func (r *pacedReader) Read(b []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
@@ -146,6 +170,9 @@ func (r *pacedReader) Read(b []byte) (int, error) {
 func PaceReader(ctx context.Context, r io.Reader, o TransferOptions) io.Reader {
 	return &pacedReader{ctx: ctx, r: r, rate: o.BytesPerSecond, start: time.Now()}
 }
+
+// OpenRecoveryArchive streams a snapshot of the primary's committed state as a
+// recovery archive. A non-nil anchor must prove the target's committed prefix.
 func (n *Node) OpenRecoveryArchive(ctx context.Context, anchor *RecoveryAnchor, o TransferOptions) (Archive, io.ReadCloser, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -230,6 +257,9 @@ func (n *Node) OpenRecoveryArchive(ctx context.Context, anchor *RecoveryAnchor, 
 	success = true
 	return archive, &stagedReader{Reader: reader, stage: stage}, nil
 }
+
+// validateArchive checks the public framing of an archive before any state or
+// files are allocated for it.
 func validateArchive(a Archive, o TransferOptions) error {
 	if err := o.Validate(); err != nil {
 		return err
@@ -263,6 +293,9 @@ func validateArchive(a Archive, o TransferOptions) error {
 
 // ValidateArchive validates public framing before allocating state or files.
 func ValidateArchive(a Archive, o TransferOptions) error { return validateArchive(a, o) }
+
+// InstallRecoveryArchive installs an archive on this recovering node after
+// verifying its rejoin anchor and committed prefix.
 func (n *Node) InstallRecoveryArchive(ctx context.Context, a Archive, reader io.Reader, o TransferOptions) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -282,6 +315,8 @@ func (n *Node) InstallRecoveryArchive(ctx context.Context, a Archive, reader io.
 	return n.installArchive(ctx, a, reader, o)
 }
 
+// restoreIdentity derives the idempotent identity of an archive, used to
+// recognize a previously completed restore.
 func restoreIdentity(a Archive) string {
 	b := fmt.Sprintf("%s/%s/%d/%d/%s", a.Group, a.Source, a.Epoch, a.Checkpoint.Index, a.Checkpoint.Checksum)
 	return StateChecksum([]byte(b))
@@ -308,6 +343,9 @@ func (n *Node) RestoreArchive(ctx context.Context, a Archive, reader io.Reader, 
 	a.Origin = identity
 	return n.installArchive(ctx, a, reader, o)
 }
+
+// installArchive stages and verifies an archive payload, restores a new state
+// machine from it, and installs the resulting log state.
 func (n *Node) installArchive(ctx context.Context, a Archive, reader io.Reader, o TransferOptions) error {
 	if n.options.LogStore == nil {
 		return E(Invalid, "archive installation requires incremental log")

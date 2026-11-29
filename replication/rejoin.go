@@ -6,12 +6,16 @@ import (
 	"github.com/koleter/rivulet"
 )
 
+// RecoveryAnchor proves a node's committed position within a rejoin or
+// recovery operation.
 type RecoveryAnchor struct {
 	Node, Group, Operation string
 	Epoch, Committed       uint64
 	Digest                 string
 }
 
+// RejoinAnchor reports this recovering node's committed boundary for its
+// rejoin operation.
 func (n *Node) RejoinAnchor(ctx context.Context) (RecoveryAnchor, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -60,6 +64,9 @@ func (n *Node) RecoverySnapshot(ctx context.Context, a RecoveryAnchor) ([]byte, 
 	copy.State = state
 	return json.Marshal(copy)
 }
+
+// InstallRejoin receives and installs a recovery snapshot on this
+// quarantined node, verifying the anchor and source.
 func (n *Node) InstallRejoin(ctx context.Context, a RecoveryAnchor, source string, b []byte) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -84,6 +91,9 @@ func (n *Node) InstallRejoin(ctx context.Context, a RecoveryAnchor, source strin
 	}
 	return n.installImage(ctx, b, true)
 }
+
+// ActivateRejoin returns a recovering node to follower service once its
+// committed prefix proof is verified.
 func (n *Node) ActivateRejoin(ctx context.Context, operation string, epoch, required uint64, digest string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
