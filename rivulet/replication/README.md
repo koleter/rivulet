@@ -20,7 +20,7 @@
 log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{Path: "/data/group-a-log", SegmentBytes: 16 << 20})
 if err != nil { return err }
 node, err := replication.New(replication.Options{
-    ID: "p", Group: "a", Epoch: 1, Role: replication.Primary,
+    ID: "p", Group: "a", Epoch: 1, Role: rivulet.Primary,
     LogStore: log, NewStateMachine: newBusinessMachine,
     Members: []string{"f"}, Downstream: []replication.Peer{follower},
     AckPolicy: replication.Count(1), AckCondition: replication.Durable{},
@@ -58,9 +58,9 @@ Recovering 是持久化的隔离角色，需通过 Options.Role=Recovering、Rej
 
 源节点必须在同组同 epoch 的已提交历史中证明目标锚点；目标独立校验来源、提交前缀与快照。无法证明或提交日志分歧时拒绝覆盖，只允许安全替换未提交尾部。恢复快照不需要正常 follower 确认，因此严格一主一从在缺失从节点时仍可恢复。
 
-激活仅允许同 epoch 的 follower，绑定操作 ID、位置和摘要，持久激活证据支持管理回复丢失、日志回收和节点重启。管理状态机在 rivulet.RejoinController，业务启动/传输通过 RejoinBackend 注入。独立 httptransport 的恢复 RPC 通过 AllowRejoin 显式开启；框架通过 AllowAdministration 开启。
+激活仅允许同 epoch 的 follower，绑定操作 ID、位置和摘要，持久激活证据支持管理回复丢失、日志回收和节点重启。管理状态机在 rivulet.RejoinController，业务启动/传输通过 RejoinBackend 注入。独立 tcptransport 的恢复 RPC 通过 AllowRejoin 显式开启；框架通过 AllowAdministration 开启。
 
-Maintenance 是另一种持久隔离角色，用于已有切换意图的幸存副本冷启动。Options.SwitchRecovery 注入 rivulet.SwitchTicket；本地提交前缀、旧/新 epoch 和角色必须匹配，空盘不能冒充原副本。业务读写、普通复制和 ACK 在角色变更后仍关闭；Status.ControlRole/ControlReady/SwitchID 提供管理证据。管理方确认拓扑发布后调用 ReleaseSwitch；框架的管理 RPC 额外核对 LastSwitch。直接使用本包时，该核对由调用者负责。独立 httptransport 尚未暴露此释放 RPC，可通过 Go API 或业务 Transport 接入。
+Maintenance 是另一种持久隔离角色，用于已有切换意图的幸存副本冷启动。Options.SwitchRecovery 注入 rivulet.SwitchTicket；本地提交前缀、旧/新 epoch 和角色必须匹配，空盘不能冒充原副本。业务读写、普通复制和 ACK 在角色变更后仍关闭；Status.ControlRole/ControlReady/SwitchID 提供管理证据。管理方确认拓扑发布后调用 ReleaseSwitch；框架的管理 RPC 额外核对 LastSwitch。直接使用本包时，该核对由调用者负责。独立 tcptransport 尚未暴露此释放 RPC，可通过 Go API 或业务 Transport 接入。
 
 ## 读写、未知结果与切换
 
@@ -81,6 +81,6 @@ go test -race ./...
 
 LogStore 路径使用 v3 检查点镜像，能读取并一次性导入旧 v2 镜像；旧 Store 路径保留。框架默认使用按记录存储的引擎适配器。旧 v1 仍需显式迁移；旧二进制不能读取 v3，当前不提供混合版本滚动升级保证。
 
-旧 OpenFileLog 格式为版本 1，仍保留完整内存后缀并在检查点时整体替换。新增 OpenSegmentedLog 在独占目录使用分段数据、磁盘位置索引和版本 1 原子清单，Node 只保留有限缓存；小型段描述符随未回收段数增长。尚无恢复带宽限速、动态成员或跨进程控制权仲裁。旧 JSON HTTP 请求/响应仍有大小限制；新增 StreamMachine/StreamLogStore/CheckpointPeer 与 Probe.Streaming 支持流式检查点，默认框架 HTTP 已接入空副本引导，独立 httptransport 仍使用旧全量路径。所有数据持久性均依赖实际存储和 fsync/原子替换约定；不使用 Raft。
+旧 OpenFileLog 格式为版本 1，仍保留完整内存后缀并在检查点时整体替换。新增 OpenSegmentedLog 在独占目录使用分段数据、磁盘位置索引和版本 1 原子清单，Node 只保留有限缓存；小型段描述符随未回收段数增长。跨进程控制权仲裁由应用负责。tcptransport 提供原生 TCP 和 TLS/mTLS，普通 JSON 帧默认上限 32 MiB；StreamMachine/StreamLogStore/CheckpointPeer 与 Probe.Streaming 接入原始分块检查点和空副本引导，恢复归档也支持流式传输及限速。原 HTTP 传输已移除，迁移方式及限制见[传输说明](tcptransport/README.md)。所有数据持久性均依赖实际存储和 fsync/原子替换约定；不使用 Raft。
 
 资源预算、缓存和回收参数见[资源控制接口](resources.go)，持久日志实现见[segmented.go](segmented.go)。分段示例可执行 `go run ./examples/segmented`（从 rivulet 目录）。

@@ -10,7 +10,7 @@ import (
 )
 
 func topology() c.Topology {
-	return c.Topology{Format: 1, Revision: 1, Nodes: map[string]c.NodeInfo{"a": {ID: "a", Endpoint: "http://a"}, "b": {ID: "b", Endpoint: "http://b"}}, Groups: map[string]c.GroupInfo{"g": {ID: "g", Primary: "a", Followers: []string{"b"}, Epoch: 1}}, Rejoins: map[string]c.RejoinOperation{}}
+	return c.Topology{Format: 1, Revision: 1, Nodes: map[string]c.NodeInfo{"a": {ID: "a", Endpoint: "tcp://a"}, "b": {ID: "b", Endpoint: "tcp://b"}}, Groups: map[string]c.GroupInfo{"g": {ID: "g", Primary: "a", Followers: []string{"b"}, Epoch: 1}}, Rejoins: map[string]c.RejoinOperation{}}
 }
 func TestTopologyStaticDurableCASAndOwnership(t *testing.T) {
 	ctx := context.Background()

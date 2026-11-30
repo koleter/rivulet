@@ -9,25 +9,34 @@ import (
 	"sync"
 )
 
+// MemoryStore is a non-persistent StateStore for development and testing.
 type MemoryStore struct {
 	mu   sync.Mutex
 	data []byte
 }
 
+// NewMemoryStore creates an empty in-memory store.
 func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
+
+// Load returns a copy of the stored bytes, or nil when nothing was saved.
 func (s *MemoryStore) Load() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return bytes.Clone(s.data), nil
 }
+
+// Save replaces the stored bytes with a copy of b.
 func (s *MemoryStore) Save(b []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data = bytes.Clone(b)
 	return nil
 }
+
+// Persistent reports false; memory state does not survive restarts.
 func (*MemoryStore) Persistent() bool { return false }
 
+// FileStoreOptions selects the state file path.
 type FileStoreOptions struct{ Path string }
 
 // FileStore uses checksum + fsync + atomic rename + directory fsync. The caller
@@ -37,6 +46,7 @@ type FileStore struct {
 	path string
 }
 
+// OpenFileStore opens (or creates) the durable state file at the given path.
 func OpenFileStore(o FileStoreOptions) (*FileStore, error) {
 	if o.Path == "" {
 		return nil, fmt.Errorf("state path required")
@@ -46,7 +56,12 @@ func OpenFileStore(o FileStoreOptions) (*FileStore, error) {
 	}
 	return &FileStore{path: o.Path}, nil
 }
+
+// Persistent reports true; the file survives process restarts.
 func (*FileStore) Persistent() bool { return true }
+
+// Load verifies the SHA-256 checksum and returns the state bytes, or nil when
+// no state file exists yet.
 func (s *FileStore) Load() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -66,6 +81,9 @@ func (s *FileStore) Load() ([]byte, error) {
 	}
 	return bytes.Clone(b[sha256.Size:]), nil
 }
+
+// Save writes the new state durably: checksum + payload to a temp file, fsync,
+// atomic rename, then a directory fsync so the rename itself survives crashes.
 func (s *FileStore) Save(b []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

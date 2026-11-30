@@ -3,3 +3,5 @@
 *.test
 coverage.out
 .dbplan/
+/__codemap__/
+/.workbuddy/

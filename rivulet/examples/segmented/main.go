@@ -1,5 +1,24 @@
-// Run with go run ./examples/segmented from rivulet. This example uses a
-// temporary directory and reopens both nodes before deleting it on exit.
+// Command segmented demonstrates a durable primary/follower pair using the
+// segmented log store.
+//
+// Both nodes open OpenSegmentedLog file-backed logs (4 KiB segments) with a
+// bounded node cache, checkpoint threshold, log retention cap and a recovery
+// budget. The primary executes 32 counter commands while both nodes run
+// Maintain after each write, so checkpoints advance and committed log
+// segments are reclaimed under the retention limit. The primary uses the All
+// ACK policy on the Durable condition.
+//
+// Both nodes are then closed and reopened from the same directory: the log,
+// checkpoint and state machine recover from disk, and the counter value is
+// still readable after the restart. The printed resource counters contrast
+// memory usage before and after recovery.
+//
+// Run from the module root:
+//
+//	GOWORK=off go run ./examples/segmented
+//
+// This example uses a temporary directory and reopens both nodes before
+// deleting it on exit.
 package main
 
 import (
@@ -9,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/counter"
 )
@@ -20,13 +40,17 @@ func main() {
 	}
 }
 
+// run creates the durable node pair in a temporary directory, writes 32
+// commands, restarts both nodes, and reads the recovered value.
 func run() error {
 	dir, err := os.MkdirTemp("", "dbplan-segmented-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	open := func(id string, role r.Role, follower *r.Node) (*r.Node, error) {
+	// open builds one node from its file-backed segmented log; the follower
+	// argument, when set, wires this node as primary streaming to it.
+	open := func(id string, role rivulet.Role, follower *r.Node) (*r.Node, error) {
 		log, err := r.OpenSegmentedLog(r.SegmentedLogOptions{Path: filepath.Join(dir, id), SegmentBytes: 4096})
 		if err != nil {
 			return nil, err
@@ -45,7 +69,7 @@ func run() error {
 		return n, err
 	}
 
-	f, err := open("f", r.Follower, nil)
+	f, err := open("f", rivulet.Follower, nil)
 	if err != nil {
 		return err
 	}
@@ -54,7 +78,7 @@ func run() error {
 			_ = f.Close()
 		}
 	}()
-	p, err := open("p", r.Primary, f)
+	p, err := open("p", rivulet.Primary, f)
 	if err != nil {
 		return err
 	}
@@ -86,11 +110,11 @@ func run() error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	f, err = open("f", r.Follower, nil)
+	f, err = open("f", rivulet.Follower, nil)
 	if err != nil {
 		return err
 	}
-	p, err = open("p", r.Primary, f)
+	p, err = open("p", rivulet.Primary, f)
 	if err != nil {
 		return err
 	}

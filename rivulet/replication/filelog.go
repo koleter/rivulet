@@ -11,16 +11,23 @@ import (
 	"path/filepath"
 )
 
+// FileLogOptions configures an append-only single-file log.
 type FileLogOptions struct {
 	Path string // exclusively owned by one process; not a configuration file
 }
 
+// fileLogBackend is the append-only file backing a journal: records are
+// length-prefixed and SHA-256 checksummed.
 type fileLogBackend struct {
 	file *os.File
 	path string
 }
 
+// recordHeader is the on-disk prefix of every record: length, its complement,
+// and a SHA-256 checksum.
 const recordHeader = 8 + sha256.Size
+
+// maxLogRecord bounds one record's payload size.
 const maxLogRecord = 256 << 20
 
 // A record has a length and its complement, a SHA-256 checksum, and JSON data.
@@ -39,6 +46,8 @@ func encodeRecord(b []byte) ([]byte, error) {
 	return out, nil
 }
 
+// OpenFileLog opens (creating if necessary) a single-file log and replays it
+// into a fresh journal.
 func OpenFileLog(o FileLogOptions) (LogStore, error) {
 	if o.Path == "" {
 		return nil, fmt.Errorf("log path required")
@@ -62,6 +71,8 @@ func OpenFileLog(o FileLogOptions) (LogStore, error) {
 	return j, nil
 }
 
+// replayFile replays records into state, truncating a physically torn tail but
+// failing on complete-but-corrupt records.
 func replayFile(f *os.File, state *LogState) error {
 	var offset int64
 	for {
@@ -110,6 +121,8 @@ func replayFile(f *os.File, state *LogState) error {
 		offset += int64(recordHeader) + int64(size)
 	}
 }
+
+// append encodes and writes one record to the file.
 func (b *fileLogBackend) append(data []byte) error {
 	record, err := encodeRecord(data)
 	if err != nil {
@@ -121,10 +134,18 @@ func (b *fileLogBackend) append(data []byte) error {
 	}
 	return err
 }
-func (b *fileLogBackend) sync() error      { return b.file.Sync() }
-func (b *fileLogBackend) persistent() bool { return true }
-func (b *fileLogBackend) close() error     { return b.file.Close() }
 
+// sync flushes the file to stable storage.
+func (b *fileLogBackend) sync() error { return b.file.Sync() }
+
+// persistent reports that the backend is durable.
+func (b *fileLogBackend) persistent() bool { return true }
+
+// close closes the underlying file.
+func (b *fileLogBackend) close() error { return b.file.Close() }
+
+// replace atomically publishes data as the whole file via fsync and rename,
+// then reopens it for appending.
 func (b *fileLogBackend) replace(data []byte) error {
 	record, err := encodeRecord(data)
 	if err != nil {
@@ -159,6 +180,8 @@ func (b *fileLogBackend) replace(data []byte) error {
 	return err
 }
 
+// syncDirectory fsyncs a directory so file creation and renames survive a
+// crash.
 func syncDirectory(path string) error {
 	d, err := os.Open(path)
 	if err != nil {

@@ -5,31 +5,45 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"time"
 )
 
+// persistent reports whether the configured storage is durable.
 func persistent(o Options) bool {
 	if o.LogStore != nil {
 		return o.LogStore.Persistent()
 	}
 	return o.Store != nil && o.Store.Persistent()
 }
+
+// last returns the highest LSN in the log, including uncommitted entries.
 func (n *Node) last() uint64 {
 	if n.indexed {
 		return n.tail
 	}
 	return n.image.Base + uint64(len(n.image.Entries))
 }
+
+// metadata extracts the durable LogMetadata from the image. The caller must
+// hold n.mu.
 func (i diskImage) metadata() LogMetadata {
 	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest, PendingConfiguration: i.PendingConfiguration, ConfigurationID: i.ConfigurationID, ConfigurationDigest: i.ConfigurationDigest, RetentionID: i.RetentionID, RestoredArchive: i.RestoredArchive, RetentionFloor: i.RetentionFloor}
 }
+
+// logState converts the image into a LogState; entries are shared, not
+// copied.
 func (i diskImage) logState() LogState {
 	return LogState{Metadata: i.metadata(), Checkpoint: Checkpoint{Index: i.Base, Epoch: i.BaseEpoch, Digest: i.BaseDigest, State: i.BaseState, Checksum: i.BaseChecksum, Streamed: i.BaseStreamed, Size: i.BaseSize}, Entries: i.Entries}
 }
+
+// imageFromLog converts a LogState into a version-3 diskImage.
 func imageFromLog(s LogState) diskImage {
 	m, c := s.Metadata, s.Checkpoint
 	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, BaseStreamed: c.Streamed, BaseSize: c.Size, Entries: s.Entries, PendingConfiguration: m.PendingConfiguration, ConfigurationID: m.ConfigurationID, ConfigurationDigest: m.ConfigurationDigest, RetentionID: m.RetentionID, RestoredArchive: m.RestoredArchive, RetentionFloor: m.RetentionFloor}
 }
+
+// imageDigest returns the entry digest at index within an image.
 func imageDigest(i diskImage, index uint64) (string, bool) {
 	if index == i.Base {
 		return i.BaseDigest, true
@@ -39,8 +53,13 @@ func imageDigest(i diskImage, index uint64) (string, bool) {
 	}
 	return i.Entries[index-i.Base-1].Digest, true
 }
+
+// entryDigest computes an entry's chain digest, excluding the Digest field
+// itself.
 func entryDigest(e Entry) string { e.Digest = ""; return digest(e) }
 
+// replay rebuilds a state machine from a whole image, validating the log and
+// enforcing the recovery budget.
 func (n *Node) replay(i diskImage) (StateMachine, error) {
 	start := time.Now()
 	if err := n.checkRecovery(start, uint64(len(i.Entries)), 0); err != nil {
@@ -114,6 +133,9 @@ func (n *Node) replay(i diskImage) (StateMachine, error) {
 	success = true
 	return m, nil
 }
+
+// restore loads durable state at startup, replaying the committed prefix and
+// resuming any switch or configuration recovery.
 func (n *Node) restore() error {
 	var loaded bool
 	var streamed bool
@@ -161,7 +183,7 @@ func (n *Node) restore() error {
 		}
 	}
 	if loaded {
-		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Configuration == nil && ((n.options.Role != Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == Recovering && n.image.Epoch > n.options.Epoch))) {
+		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Configuration == nil && ((n.options.Role != rivulet.Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == rivulet.Recovering && n.image.Epoch > n.options.Epoch))) {
 			return fmt.Errorf("stored identity/epoch/role mismatch")
 		}
 		var m StateMachine
@@ -187,10 +209,10 @@ func (n *Node) restore() error {
 			return err
 		}
 	}
-	if n.options.Role == Recovering && n.options.Configuration == nil {
-		activated := n.image.Role == Follower && n.image.Epoch == n.options.Epoch && n.image.RejoinID == n.options.RejoinID
+	if n.options.Role == rivulet.Recovering && n.options.Configuration == nil {
+		activated := n.image.Role == rivulet.Follower && n.image.Epoch == n.options.Epoch && n.image.RejoinID == n.options.RejoinID
 		if !activated {
-			n.image.Role = Recovering
+			n.image.Role = rivulet.Recovering
 			n.image.Maintenance = MaintenanceState{}
 			n.image.Epoch = n.options.Epoch
 			n.image.RejoinID = n.options.RejoinID
@@ -215,6 +237,8 @@ func (n *Node) restore() error {
 	return nil
 }
 
+// persist writes appended entries and changed metadata to the log store and
+// crosses the durability barrier; a failure is sticky on the node.
 func (n *Node) persist() (err error) {
 	defer func() {
 		if err != nil {
@@ -272,6 +296,9 @@ func (n *Node) persist() (err error) {
 	n.persistedMeta = n.image.metadata()
 	return nil
 }
+
+// Snapshot returns the whole-image JSON snapshot (legacy StateStore
+// interface).
 func (n *Node) Snapshot() ([]byte, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -290,6 +317,7 @@ func (n *Node) Snapshot() ([]byte, error) {
 	return json.Marshal(i)
 }
 
+// Install receives a whole-image snapshot on a follower.
 func (n *Node) Install(ctx context.Context, b []byte) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -298,7 +326,12 @@ func (n *Node) Install(ctx context.Context, b []byte) error {
 	}
 	return n.install(ctx, b)
 }
+
+// install is the internal whole-image receiver for ordinary snapshots.
 func (n *Node) install(ctx context.Context, b []byte) error { return n.installImage(ctx, b, false) }
+
+// installImage validates and atomically installs a snapshot image; a rejoining
+// target keeps its quarantined recovery role.
 func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -307,7 +340,7 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 	if err := json.Unmarshal(b, &next); err != nil {
 		return err
 	}
-	if ((!rejoining && n.image.Role != Follower) || (rejoining && n.image.Role != Recovering)) || next.Group != n.image.Group || next.Epoch != n.image.Epoch || next.Commit < n.image.Commit {
+	if ((!rejoining && n.image.Role != rivulet.Follower) || (rejoining && n.image.Role != rivulet.Recovering)) || next.Group != n.image.Group || next.Epoch != n.image.Epoch || next.Commit < n.image.Commit {
 		return E(Conflict, "unsafe snapshot")
 	}
 	// A nonempty committed prefix behind a compacted base cannot be proven.
@@ -331,12 +364,12 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 		}
 	}()
 	next.ID = n.image.ID
-	next.Role = Follower
+	next.Role = rivulet.Follower
 	next.RejoinID = n.image.RejoinID
 	next.RejoinCommit = n.image.RejoinCommit
 	next.RejoinDigest = n.image.RejoinDigest
 	if rejoining {
-		next.Role = Recovering
+		next.Role = rivulet.Recovering
 		next.RejoinID = n.image.RejoinID
 	}
 	if n.options.LogStore != nil {

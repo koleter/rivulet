@@ -23,17 +23,24 @@ type SegmentedLogOptions struct {
 	SegmentBytes int64
 }
 
+// logSegment describes one segment's entry range and its on-disk sizes.
 type logSegment struct {
 	Name        string
 	First, Last uint64
 	Bytes       int64
 }
+
+// segmentManifest is the checksummed recovery boundary naming the live
+// checkpoint and segments.
 type segmentManifest struct {
 	Version        int
 	Head           LogHead // checkpoint payload is in CheckpointFile
 	CheckpointFile string
 	Segments       []logSegment
 }
+
+// segmentedLog is a directory-backed LogStore that keeps only segment
+// descriptors in memory; entries are read through per-segment offset indexes.
 type segmentedLog struct {
 	mu             sync.Mutex
 	options        SegmentedLogOptions
@@ -151,6 +158,7 @@ func OpenSegmentedLog(o SegmentedLogOptions) (LogStore, error) {
 	return s, nil
 }
 
+// validSegmentName checks a prefix plus 16-byte hex name.
 func validSegmentName(name, prefix string) bool {
 	if !strings.HasPrefix(name, prefix) {
 		return false
@@ -159,6 +167,7 @@ func validSegmentName(name, prefix string) bool {
 	return err == nil && len(b) == 16
 }
 
+// readSegmentFile reads one bounded, checksummed record file.
 func readSegmentFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -174,6 +183,8 @@ func readSegmentFile(path string) ([]byte, error) {
 	}
 	return io.ReadAll(io.LimitReader(f, maxLogRecord+recordHeader+1))
 }
+
+// randomSegmentName generates a collision-resistant prefixed name.
 func randomSegmentName(prefix string) (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -181,6 +192,9 @@ func randomSegmentName(prefix string) (string, error) {
 	}
 	return prefix + hex.EncodeToString(b[:]), nil
 }
+
+// decodeSegmentRecord verifies a record's framing and checksum, then decodes
+// its JSON payload into target.
 func decodeSegmentRecord(b []byte, target any) error {
 	if len(b) < recordHeader {
 		return fmt.Errorf("%w: short record", ErrCorruptLog)
@@ -198,6 +212,8 @@ func decodeSegmentRecord(b []byte, target any) error {
 	}
 	return nil
 }
+
+// segmentRecord encodes v as one checksummed record.
 func segmentRecord(v any) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -205,6 +221,8 @@ func segmentRecord(v any) ([]byte, error) {
 	}
 	return encodeRecord(b)
 }
+
+// available reports whether the log is open and healthy.
 func (s *segmentedLog) available() error {
 	if s.closed {
 		return ErrLogClosed
@@ -214,6 +232,8 @@ func (s *segmentedLog) available() error {
 	}
 	return nil
 }
+
+// Head returns the current log head, cloning the checkpoint state.
 func (s *segmentedLog) Head() (LogHead, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -221,11 +241,15 @@ func (s *segmentedLog) Head() (LogHead, error) {
 	h.Checkpoint.State = bytes.Clone(h.Checkpoint.State)
 	return h, s.available()
 }
+
+// Read returns entries [first, end).
 func (s *segmentedLog) Read(first, end uint64) ([]Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.read(first, end)
 }
+
+// read is the locked entry reader spanning the relevant segments.
 func (s *segmentedLog) read(first, end uint64) ([]Entry, error) {
 	if err := s.available(); err != nil {
 		return nil, err
@@ -256,6 +280,9 @@ func (s *segmentedLog) read(first, end uint64) ([]Entry, error) {
 	}
 	return out, nil
 }
+
+// readSegment reads entries [first, end) from one segment's data and index
+// files.
 func (s *segmentedLog) readSegment(segment logSegment, first, end uint64) ([]Entry, error) {
 	data, err := os.Open(filepath.Join(s.options.Path, segment.Name))
 	if err != nil {
@@ -301,6 +328,8 @@ func (s *segmentedLog) readSegment(segment logSegment, first, end uint64) ([]Ent
 	}
 	return out, nil
 }
+
+// Load materializes the whole log state, including the checkpoint payload.
 func (s *segmentedLog) Load() (LogState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -325,6 +354,8 @@ func (s *segmentedLog) Load() (LogState, error) {
 	}
 	return LogState{Metadata: s.head.Metadata, Checkpoint: c, Entries: es}, err
 }
+
+// closeActive closes the active segment's data and index files.
 func (s *segmentedLog) closeActive() error {
 	var err error
 	if s.data != nil {
@@ -340,6 +371,8 @@ func (s *segmentedLog) closeActive() error {
 	}
 	return err
 }
+
+// startSegment creates a fresh segment beginning at first.
 func (s *segmentedLog) startSegment(first uint64) error {
 	if err := s.closeActive(); err != nil {
 		return err
@@ -360,6 +393,8 @@ func (s *segmentedLog) startSegment(first uint64) error {
 	s.segments = append(s.segments, logSegment{Name: name, First: first, Last: first - 1})
 	return nil
 }
+
+// writeFull writes b entirely or fails with io.ErrShortWrite.
 func writeFull(f *os.File, b []byte) error {
 	n, err := f.Write(b)
 	if err == nil && n != len(b) {
@@ -367,6 +402,9 @@ func writeFull(f *os.File, b []byte) error {
 	}
 	return err
 }
+
+// append validates and writes entries, rolling to a new segment when the soft
+// size target is exceeded.
 func (s *segmentedLog) append(entries []Entry) (err error) {
 	if err = s.available(); err != nil {
 		return err
@@ -414,11 +452,15 @@ func (s *segmentedLog) append(entries []Entry) (err error) {
 	}
 	return nil
 }
+
+// Append writes entries after the current tail.
 func (s *segmentedLog) Append(entries []Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.append(entries)
 }
+
+// SaveMetadata replaces the metadata after validation.
 func (s *segmentedLog) SaveMetadata(m LogMetadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,6 +473,8 @@ func (s *segmentedLog) SaveMetadata(m LogMetadata) error {
 	s.head.Metadata = m
 	return nil
 }
+
+// atomicLogFile publishes b as name through fsync and rename.
 func atomicLogFile(dir, name string, b []byte) error {
 	f, err := os.CreateTemp(dir, ".publish-*")
 	if err != nil {
@@ -449,6 +493,9 @@ func atomicLogFile(dir, name string, b []byte) error {
 	}
 	return syncDirectory(dir)
 }
+
+// sync is the durability barrier: data/index fsync, then atomic manifest
+// publication, then deferred collection.
 func (s *segmentedLog) sync() (err error) {
 	if err = s.available(); err != nil {
 		return err
@@ -490,7 +537,12 @@ func (s *segmentedLog) sync() (err error) {
 	}
 	return nil
 }
+
+// Sync is the locked durability barrier.
 func (s *segmentedLog) Sync() error { s.mu.Lock(); defer s.mu.Unlock(); return s.sync() }
+
+// TruncateSuffix drops entries after last, closing the active segment and
+// trimming any segment that straddles the boundary.
 func (s *segmentedLog) TruncateSuffix(last uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -539,16 +591,23 @@ func (s *segmentedLog) TruncateSuffix(last uint64) error {
 	s.head.LastIndex, s.head.LastEpoch, s.head.LastDigest = last, epoch, digest
 	return nil
 }
+
+// Install atomically replaces the whole log with state.
 func (s *segmentedLog) Install(state LogState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.install(state, nil)
 }
+
+// InstallStream is Install with a streamed checkpoint payload.
 func (s *segmentedLog) InstallStream(state LogState, reader io.Reader) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.install(state, reader)
 }
+
+// install builds a complete replacement log (checkpoint, then entries) in new
+// files and swaps it in after it syncs successfully.
 func (s *segmentedLog) install(state LogState, reader io.Reader) (err error) {
 	if state.Checkpoint.Streamed && reader == nil {
 		return fmt.Errorf("checkpoint stream required")
@@ -618,6 +677,8 @@ func (s *segmentedLog) install(state LogState, reader io.Reader) (err error) {
 	s.head.Checkpoint.State = bytes.Clone(s.head.Checkpoint.State)
 	return s.collect()
 }
+
+// collect deletes orphaned segment/checkpoint files and syncs the directory.
 func (s *segmentedLog) collect() error {
 	live := map[string]bool{}
 	if s.checkpointFile != "" {
@@ -651,7 +712,11 @@ func (s *segmentedLog) collect() error {
 		}
 	}
 }
+
+// Persistent reports that the log is durable.
 func (s *segmentedLog) Persistent() bool { return true }
+
+// Close closes the active segment files; later operations fail.
 func (s *segmentedLog) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -664,11 +729,15 @@ func (s *segmentedLog) Close() error {
 
 var _ IndexedLogStore = (*segmentedLog)(nil)
 
+// OpenCheckpoint opens the checkpoint payload matching c.
 func (s *segmentedLog) OpenCheckpoint(c Checkpoint) (io.ReadCloser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.openCheckpoint(c)
 }
+
+// openCheckpoint verifies c matches the installed checkpoint and opens its
+// payload file.
 func (s *segmentedLog) openCheckpoint(c Checkpoint) (io.ReadCloser, error) {
 	if err := s.available(); err != nil {
 		return nil, err

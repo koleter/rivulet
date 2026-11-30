@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// Acquire takes an exclusive non-blocking flock on the lock path, retrying
+// every 25ms until the lock is granted or the context is cancelled. The lock
+// is released by closing the file, so a forcibly killed process frees it.
 func (o FileOwnership) Acquire(ctx context.Context) (func() error, error) {
 	if o.Path == "" {
 		return nil, fmt.Errorf("ownership lock path required")

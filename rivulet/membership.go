@@ -9,31 +9,40 @@ import (
 	"time"
 )
 
+// MemberState is the lifecycle state of a registered member.
 type MemberState string
 
+// Membership lifecycle states.
 const (
-	Ready    MemberState = "ready"
-	Suspect  MemberState = "suspect"
-	Draining MemberState = "draining"
-	Left     MemberState = "left"
+	Ready    MemberState = "ready"    // serving traffic
+	Suspect  MemberState = "suspect"  // missed heartbeats; observation only
+	Draining MemberState = "draining" // stopped taking new work; heartbeats keep it draining
+	Left     MemberState = "left"     // departed; rejoin requires a new session
 )
 
+// Member is one registered incarnation of a node in the registry.
 type Member struct {
-	ID, Address, Session string
-	Generation           uint64
+	ID, Address, Session string // node ID, contact address, process incarnation
+	Generation           uint64 // incarnation counter, bumped on each new session
 	Labels               map[string]string
 	State                MemberState
 	LastSeen             time.Time
 }
+
+// Registration is the request to register a member incarnation.
 type Registration struct {
 	ID, Address, Session string
 	Labels               map[string]string
 }
+
+// MembershipOptions configures the registry.
 type MembershipOptions struct {
-	Store            StateStore
-	HeartbeatTimeout time.Duration
-	Now              func() time.Time
+	Store            StateStore       // persisted registry image
+	HeartbeatTimeout time.Duration    // readiness expires after this window; 0 disables expiry
+	Now              func() time.Time // injectable clock, defaults to time.Now
 }
+
+// membershipImage is the persisted form of the registry.
 type membershipImage struct {
 	Version int
 	Members map[string]Member
@@ -48,6 +57,8 @@ type Membership struct {
 	failed  error
 }
 
+// NewMembership opens the registry from its StateStore, rejecting
+// incompatible persisted state and negative timeouts.
 func NewMembership(o MembershipOptions) (*Membership, error) {
 	if o.Store == nil {
 		return nil, fmt.Errorf("membership store required")
@@ -73,6 +84,8 @@ func NewMembership(o MembershipOptions) (*Membership, error) {
 	}
 	return m, nil
 }
+
+// cloneMember deep-copies a member's labels.
 func cloneMember(n Member) Member {
 	labels := map[string]string{}
 	for k, v := range n.Labels {
@@ -81,6 +94,9 @@ func cloneMember(n Member) Member {
 	n.Labels = labels
 	return n
 }
+
+// save persists the next image and installs it; a save error poisons the
+// registry because the persistence outcome is unknown.
 func (m *Membership) save(next membershipImage) error {
 	b, err := json.Marshal(next)
 	if err != nil {
@@ -93,6 +109,8 @@ func (m *Membership) save(next membershipImage) error {
 	m.image = next
 	return nil
 }
+
+// copy clones the current image for an in-place transition.
 func (m *Membership) copy() membershipImage {
 	next := membershipImage{Version: 1, Members: map[string]Member{}}
 	for id, n := range m.image.Members {
@@ -100,6 +118,8 @@ func (m *Membership) copy() membershipImage {
 	}
 	return next
 }
+
+// check validates the context and the persisted-error latch.
 func (m *Membership) check(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -109,6 +129,8 @@ func (m *Membership) check(ctx context.Context) error {
 
 // Session identifies a process incarnation. Retry Register with the same
 // session; start a replacement process with a new session to fence old heartbeats.
+// Register is idempotent for the same session and address, rejects departed
+// sessions, and assigns the next generation to new sessions.
 func (m *Membership) Register(ctx context.Context, r Registration) (Member, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -140,6 +162,9 @@ func (m *Membership) Register(ctx context.Context, r Registration) (Member, erro
 	}
 	return cloneMember(n), nil
 }
+
+// Heartbeat refreshes the incarnation's liveness. It rejects stale or unknown
+// incarnations and never clears the draining state.
 func (m *Membership) Heartbeat(ctx context.Context, id, session string, generation uint64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -158,6 +183,8 @@ func (m *Membership) Heartbeat(ctx context.Context, id, session string, generati
 	next.Members[id] = n
 	return m.save(next)
 }
+
+// transition persists a lifecycle state change for the current generation.
 func (m *Membership) transition(ctx context.Context, id string, generation uint64, state MemberState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -176,15 +203,20 @@ func (m *Membership) transition(ctx context.Context, id string, generation uint6
 	next.Members[id] = n
 	return m.save(next)
 }
+
+// Drain moves a member of the current generation into Draining.
 func (m *Membership) Drain(ctx context.Context, id string, generation uint64) error {
 	return m.transition(ctx, id, generation, Draining)
 }
+
+// Leave moves a member of the current generation into Left.
 func (m *Membership) Leave(ctx context.Context, id string, generation uint64) error {
 	return m.transition(ctx, id, generation, Left)
 }
 
 // Expire marks missed heartbeats Suspect. That observation grants no authority
 // to promote another primary or resume the member's work elsewhere.
+// It returns the members that transitioned to Suspect.
 func (m *Membership) Expire(ctx context.Context) ([]Member, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -212,6 +244,8 @@ func (m *Membership) Expire(ctx context.Context) ([]Member, error) {
 	}
 	return changed, nil
 }
+
+// List returns all members sorted by ID.
 func (m *Membership) List(ctx context.Context) ([]Member, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

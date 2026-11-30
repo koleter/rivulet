@@ -6,14 +6,17 @@ import (
 	"sort"
 )
 
+// BalanceOptions tunes PlanBalance.
 type BalanceOptions struct {
-	MaxMoves int
-	Weights  map[string]float64
-	Eligible map[string]bool // nil uses all registered nodes; controllers should probe first
+	MaxMoves int                // maximum relocation steps, clamped to 1..64
+	Weights  map[string]float64 // relative capacity weight per node, default 1
+	Eligible map[string]bool    // nil uses all registered nodes; controllers should probe first
 }
 
 // PlanBalance is a deterministic pure planner. It relocates whole replication
 // groups, preserving shard IDs, replica count, durability and ACK requirements.
+// Each step moves one group to a strictly better weighted load score and
+// returns the sequence of resulting PlacementPlans.
 func PlanBalance(topology Topology, o BalanceOptions) ([]PlacementPlan, error) {
 	if err := ValidateTopology(topology); err != nil {
 		return nil, err
@@ -47,6 +50,8 @@ func PlanBalance(topology Topology, o BalanceOptions) ([]PlacementPlan, error) {
 	sort.Strings(nodes)
 	sort.Strings(groups)
 	current := CloneTopology(topology)
+	// score sums squared replica and (double-weighted) primary counts per
+	// node, divided by node capacity; lower is better balanced.
 	score := func(t Topology) float64 {
 		replicas, primaries := map[string]int{}, map[string]int{}
 		for _, g := range t.Groups {

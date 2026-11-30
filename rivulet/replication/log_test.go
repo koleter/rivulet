@@ -17,7 +17,7 @@ func TestLogStoreRangeOwnershipAndCommittedTruncation(t *testing.T) {
 			if disk {
 				log = openLog(t, filepath.Join(t.TempDir(), "g.wal"))
 			}
-			n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log})
+			n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log})
 			if _, err := n.Execute(context.Background(), payload("one", 3)); err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,7 @@ func TestWALCheckpointFailoverAndNewPrimaryRestart(t *testing.T) {
 			old := &deferredPeer{}
 			var f2 *r.Node
 			if followers == 2 {
-				f2 = walNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: r.Follower, LogStore: openLog(t, filepath.Join(dir, "f2.wal"))})
+				f2 = walNode(t, r.Options{ID: "f2", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: openLog(t, filepath.Join(dir, "f2.wal"))})
 			}
 			members := []string{"p"}
 			futurePeers := []r.Peer{old}
@@ -80,14 +80,14 @@ func TestWALCheckpointFailoverAndNewPrimaryRestart(t *testing.T) {
 				ack = 1
 			}
 			promotion := &r.PrimaryOptions{Members: members, Downstream: futurePeers, AckPolicy: ack, AckCondition: r.Durable{}}
-			f1 := walNode(t, r.Options{ID: "f1", Group: "g", Epoch: 1, Role: r.Follower, LogStore: openLog(t, filepath.Join(dir, "f1.wal")), Promotion: promotion})
+			f1 := walNode(t, r.Options{ID: "f1", Group: "g", Epoch: 1, Role: rivulet.Follower, LogStore: openLog(t, filepath.Join(dir, "f1.wal")), Promotion: promotion})
 			ids := []string{"f1"}
 			peers := []r.Peer{f1}
 			if f2 != nil {
 				ids = append(ids, "f2")
 				peers = append(peers, f2)
 			}
-			p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: openLog(t, filepath.Join(dir, "p.wal")), Members: ids, Downstream: peers, AckPolicy: r.All{}, AckCondition: r.Durable{}})
+			p := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: openLog(t, filepath.Join(dir, "p.wal")), Members: ids, Downstream: peers, AckPolicy: r.All{}, AckCondition: r.Durable{}})
 			old.node = p
 			if _, err := p.Execute(ctx, payload("one", 6)); err != nil {
 				t.Fatal(err)
@@ -113,7 +113,7 @@ func TestWALCheckpointFailoverAndNewPrimaryRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = f1.Close()
-			f1 = walNode(t, r.Options{ID: "f1", Group: "g", Epoch: 2, Role: r.Primary, LogStore: openLog(t, filepath.Join(dir, "f1.wal")), Members: members, Downstream: futurePeers, AckPolicy: ack, AckCondition: r.Durable{}})
+			f1 = walNode(t, r.Options{ID: "f1", Group: "g", Epoch: 2, Role: rivulet.Primary, LogStore: openLog(t, filepath.Join(dir, "f1.wal")), Members: members, Downstream: futurePeers, AckPolicy: ack, AckCondition: r.Durable{}})
 			if value(t, f1) != 10 {
 				t.Fatal("promoted WAL lost state on restart")
 			}

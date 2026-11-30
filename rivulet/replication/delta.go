@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 )
 
+// receipt builds this node's current replication receipt. The caller must
+// hold n.mu.
 func (n *Node) receipt() Receipt {
 	digest, _ := n.digestAt(n.last())
 	r := Receipt{ID: n.image.ID, Group: n.image.Group, Epoch: n.image.Epoch, Base: n.image.Base, LastDigest: digest, Received: n.last(), Committed: n.persistedMeta.Commit, Applied: n.image.Commit}
@@ -17,8 +20,8 @@ func (n *Node) receipt() Receipt {
 	return r
 }
 
-// shipPeer probes the actual receiver on every attempt. A lost response or a
-// restarted receiver cannot make a cached cursor silently skip missing records.
+// logSource is an immutable read-only view of the sender's log, shared by
+// concurrent replication workers.
 type logSource struct {
 	image          diskImage
 	last           uint64
@@ -26,6 +29,7 @@ type logSource struct {
 	openCheckpoint func(Checkpoint) (io.ReadCloser, error)
 }
 
+// digestAt returns the entry digest at index, proving the log prefix.
 func (s logSource) digestAt(index uint64) (string, bool) {
 	if index == s.image.Base {
 		return s.image.BaseDigest, true
@@ -40,6 +44,8 @@ func (s logSource) digestAt(index uint64) (string, bool) {
 	return es[0].Digest, true
 }
 
+// shipPeer probes the actual receiver on every attempt. A lost response or a
+// restarted receiver cannot make a cached cursor silently skip missing records.
 func shipPeer(ctx context.Context, peer Peer, source logSource, batchEntries, batchBytes int) ([]Receipt, error) {
 	image := source.image
 	probe, err := peer.Sync(ctx, Frame{Group: image.Group, Epoch: image.Epoch, Probe: true})
@@ -163,8 +169,12 @@ checkpointReady:
 	}
 }
 
+// shipBatch carries one peer's receipts; receipts are nil when the worker
+// failed.
 type shipBatch struct{ receipts []Receipt }
 
+// send launches one shipping worker per downstream peer and returns the
+// channel of their results.
 func (n *Node) send(ctx context.Context) <-chan shipBatch {
 	// A shallow immutable entry copy isolates workers that outlive an early ACK.
 	// Application byte buffers and checkpoint buffers are never mutated in place.
@@ -198,6 +208,9 @@ func (n *Node) send(ctx context.Context) <-chan shipBatch {
 	}
 	return out
 }
+
+// ship replicates to all downstream peers until the policy is satisfied at
+// LSN l; it reports whether the condition was met.
 func (n *Node) ship(ctx context.Context, p AckPolicy, c Condition, l uint64) bool {
 	if p.Satisfied(n.options.Members, nil, c, l) {
 		return true
@@ -226,9 +239,13 @@ func (n *Node) ship(ctx context.Context, p AckPolicy, c Condition, l uint64) boo
 	return p.Satisfied(n.options.Members, acks, c, l)
 }
 
+// Sync is the replication endpoint for a frame from an upstream peer.
 func (n *Node) Sync(ctx context.Context, f Frame) ([]Receipt, error) {
 	return n.syncFrame(ctx, f, "")
 }
+
+// syncFrame applies one frame on a follower (or on a quarantined recovering
+// node during configuration synchronization) and cascades downstream.
 func (n *Node) syncFrame(ctx context.Context, f Frame, configuration string) ([]Receipt, error) {
 	// Detach caller-owned bytes; malformed frames are rejected before mutation.
 	f.Entries = cloneEntries(f.Entries)
@@ -249,7 +266,7 @@ func (n *Node) syncFrame(ctx context.Context, f Frame, configuration string) ([]
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if (n.image.Role != Follower && !(configuration != "" && n.image.Role == Recovering)) || f.Group != n.image.Group || f.Epoch != n.image.Epoch {
+	if (n.image.Role != rivulet.Follower && !(configuration != "" && n.image.Role == rivulet.Recovering)) || f.Group != n.image.Group || f.Epoch != n.image.Epoch {
 		return nil, E(Conflict, "replica role/group/epoch mismatch")
 	}
 	if f.Probe {

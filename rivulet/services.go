@@ -8,11 +8,16 @@ import (
 	"time"
 )
 
+// CommitEvidence proves the committed prefix a promotion must not lose. It is
+// consulted after the old primary is fenced.
 type CommitEvidence interface {
 	Required(context.Context, string, uint64) (uint64, error)
 }
+
+// EvidenceFunc adapts a function to the CommitEvidence interface.
 type EvidenceFunc func(context.Context, string, uint64) (uint64, error)
 
+// Required calls f to obtain the committed-prefix proof.
 func (f EvidenceFunc) Required(c context.Context, s string, e uint64) (uint64, error) {
 	return f(c, s, e)
 }
@@ -21,9 +26,11 @@ func (f EvidenceFunc) Required(c context.Context, s string, e uint64) (uint64, e
 // inspected after the primary is fenced. It refuses promotion if one is absent.
 // Applications may supply stronger external commit certificates instead.
 type AllSurvivors struct {
-	Followers map[string]func(context.Context) (Status, error)
+	Followers map[string]func(context.Context) (Status, error) // per-follower status probes
 }
 
+// Required returns the maximum committed position across every follower that
+// can still acknowledge, refusing the whole proof when any is unavailable.
 func (e AllSurvivors) Required(ctx context.Context, group string, epoch uint64) (uint64, error) {
 	if len(e.Followers) == 0 {
 		return 0, fmt.Errorf("commit evidence unavailable")
@@ -47,11 +54,15 @@ func (e AllSurvivors) Required(ctx context.Context, group string, epoch uint64) 
 	return required, nil
 }
 
+// DurableAuthority persists monotonically increasing epochs per group in a
+// StateStore that survives restarts.
 type DurableAuthority struct {
 	mu    sync.Mutex
 	Store StateStore
 }
 
+// Acquire issues the next epoch for the group when previous is still current,
+// persisting the new state before returning.
 func (a *DurableAuthority) Acquire(ctx context.Context, group string, previous uint64) (uint64, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -94,12 +105,15 @@ func (a *DurableAuthority) Acquire(ctx context.Context, group string, previous u
 	return next, nil
 }
 
+// Heartbeat is a FailureDetector built from a probe with bounded retries.
 type Heartbeat struct {
-	Probe             func(context.Context, string) error
-	Attempts          int
-	Interval, Timeout time.Duration
+	Probe             func(context.Context, string) error // per-node liveness probe
+	Attempts          int                                 // required consecutive failures
+	Interval, Timeout time.Duration                       // retry interval and per-attempt timeout
 }
 
+// Failed reports true only after the probe fails Attempts times in a row. A
+// single success clears the failure verdict.
 func (h Heartbeat) Failed(ctx context.Context, id string) (bool, error) {
 	if h.Probe == nil || h.Attempts < 1 || h.Timeout <= 0 {
 		return false, fmt.Errorf("probe, attempts and timeout required")
@@ -127,6 +141,7 @@ func (h Heartbeat) Failed(ctx context.Context, id string) (bool, error) {
 	return true, nil
 }
 
+// authorityState is the persisted form of DurableAuthority.
 type authorityState struct {
 	Version int
 	Epochs  map[string]uint64

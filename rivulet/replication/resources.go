@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"io"
 	"time"
 )
 
+// ErrRecoveryBudget is returned when startup replay exceeds its configured
+// budget.
 var ErrRecoveryBudget = errors.New("recovery budget exceeded")
 
 // Maintain is suitable for an application's existing maintenance loop. It never
@@ -26,7 +29,7 @@ func (n *Node) Maintain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if role == Primary {
+	if role == rivulet.Primary {
 		if err := n.Flush(ctx); err != nil {
 			return err
 		}
@@ -44,6 +47,7 @@ type RecoveryBudget struct {
 	Timeout              time.Duration
 }
 
+// ResourceStats reports the node's in-memory resource usage.
 type ResourceStats struct {
 	Indexed                    bool
 	CachedEntries, CachedBytes int
@@ -51,16 +55,20 @@ type ResourceStats struct {
 	RetainedEntries            uint64
 }
 
+// Resources reports current cache, replay, and retention statistics.
 func (n *Node) Resources() ResourceStats {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return ResourceStats{Indexed: n.indexed, CachedEntries: len(n.cache), CachedBytes: n.cacheBytes, ReplayEntries: n.replayEntries, ReplayBytes: n.replayBytes, RetainedEntries: n.last() - n.image.Base}
 }
 
+// entrySize estimates an entry's in-memory footprint.
 func entrySize(e Entry) int { return len(e.Data) + len(e.Previous) + len(e.Digest) + 64 }
 
+// clearCache drops all cached entries.
 func (n *Node) clearCache() { n.cache = nil; n.cacheOrder = nil; n.cacheBytes = 0 }
 
+// cacheEntry stores an entry in the bounded FIFO-eviction cache.
 func (n *Node) cacheEntry(e Entry) {
 	if n.options.CacheEntries < 0 || n.options.CacheBytes < 0 || entrySize(e) > n.options.CacheBytes {
 		return
@@ -83,6 +91,8 @@ func (n *Node) cacheEntry(e Entry) {
 	n.cacheBytes += entrySize(e)
 }
 
+// readEntries returns entries [first, end), reading the persisted prefix from
+// the log store and the in-memory suffix beyond it.
 func (n *Node) readEntries(first, end uint64) ([]Entry, error) {
 	if first <= n.image.Base {
 		return nil, ErrCompacted
@@ -117,6 +127,7 @@ func (n *Node) readEntries(first, end uint64) ([]Entry, error) {
 	return out, nil
 }
 
+// entry returns one validated entry at index, using the cache when possible.
 func (n *Node) entry(index uint64) (Entry, error) {
 	if e, ok := n.cache[index]; ok {
 		return e, nil
@@ -134,6 +145,7 @@ func (n *Node) entry(index uint64) (Entry, error) {
 	return es[0], nil
 }
 
+// digestAt returns the entry digest at index, proving the log prefix.
 func (n *Node) digestAt(index uint64) (string, bool) {
 	if index == n.image.Base {
 		return n.image.BaseDigest, true
@@ -145,6 +157,7 @@ func (n *Node) digestAt(index uint64) (string, bool) {
 	return e.Digest, err == nil
 }
 
+// appendEntries extends the in-memory log suffix.
 func (n *Node) appendEntries(entries []Entry) {
 	n.image.Entries = append(n.image.Entries, entries...)
 	if n.indexed {
@@ -187,6 +200,7 @@ func (n *Node) materialize() (diskImage, error) {
 	return i, nil
 }
 
+// checkRecovery enforces the startup recovery budget.
 func (n *Node) checkRecovery(start time.Time, count, size uint64) error {
 	b := n.options.Recovery
 	if (b.MaxEntries > 0 && count > b.MaxEntries) || (b.MaxBytes > 0 && size > b.MaxBytes) || (b.Timeout > 0 && time.Since(start) > b.Timeout) {
@@ -195,6 +209,8 @@ func (n *Node) checkRecovery(start time.Time, count, size uint64) error {
 	return nil
 }
 
+// replayIndexed rebuilds a state machine from an indexed log head, reading and
+// validating entries one at a time within the recovery budget.
 func (n *Node) replayIndexed(h LogHead) (StateMachine, error) {
 	start := time.Now()
 	if err := ValidateLogHead(h); err != nil {

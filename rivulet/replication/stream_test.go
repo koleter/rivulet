@@ -2,6 +2,7 @@ package replication_test
 
 import (
 	"context"
+	"github.com/koleter/rivulet"
 	"io"
 	"path/filepath"
 	"testing"
@@ -44,7 +45,7 @@ func TestCheckpointFinishesPublicationWhenMaintenanceDeadlineExpires(t *testing.
 	defer cancel()
 	base := segmented(t, filepath.Join(t.TempDir(), "log"))
 	log := &cancelInstallLog{StreamLogStore: base.(r.StreamLogStore), cancel: cancel}
-	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary, LogStore: log, NewStateMachine: func() r.StateMachine { return &streamCounter{counter.New()} }})
+	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: func() r.StateMachine { return &streamCounter{counter.New()} }})
 	if err != nil {
 		t.Fatal(err)
 	}

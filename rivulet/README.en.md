@@ -6,7 +6,7 @@ Rivulet is an independent Go module for membership maintenance, controlled failo
 
 ## Go version
 
-The minimum supported version is **Go 1.22**, declared as `go 1.22.0` in go.mod. The HTTP replication transport uses wildcard routing and `Request.PathValue`, introduced in that release. The existing implementation therefore requires Go 1.22. See the [official release notes](https://go.dev/doc/go1.22#enhanced_routing_patterns).
+The minimum supported version is **Go 1.22**, declared as `go 1.22.0` in go.mod. Replication and topology queries use a native TCP protocol with TLS supplied by the Go standard library.
 
 A newer Go toolchain can also build Rivulet; go.mod declares the minimum supported version.
 
@@ -26,7 +26,8 @@ The examples run directly from this repository. The library has no third-party m
 | --- | --- |
 | github.com/koleter/rivulet | Member registration, heartbeats, draining, leaving, failure observation, roles, epochs, commit evidence, and controlled failover |
 | github.com/koleter/rivulet/replication | Optional replication with one primary and multiple replicas, state machines, ACK policies, and snapshot recovery |
-| github.com/koleter/rivulet/replication/httptransport | Optional HTTP transport for replication |
+| github.com/koleter/rivulet/replication/tcptransport | Optional TCP replication transport with TLS/mTLS and snapshot streams |
+| github.com/koleter/rivulet/topologytcp | Read-only topology TCP server/client with TLS/mTLS |
 
 Membership maintenance and replication share one module, version, and release cycle, with separate Go packages. Using the root package alone does not start replication. A replication Node directly implements rivulet.Target; Role, Status, and StateStore are shared with the root package.
 
@@ -50,7 +51,7 @@ See the [replication README](replication/README.en.md) for details. The existing
 
 ## Topology metadata and rejoin
 
-TopologyProvider / TopologyStore provide snapshots and revision CAS. StaticTopology uses Go values. StoredTopology reuses MemoryStore/FileStore for node addresses, group roles, epochs, SwitchIntent, and RejoinOperation. topologyhttp supplies a read-only HTTP service/client. Management writes remain with one active owner; this is not a consensus protocol.
+TopologyProvider / TopologyStore provide snapshots and revision CAS. StaticTopology uses Go values. StoredTopology reuses MemoryStore/FileStore for node addresses, group roles, epochs, SwitchIntent, and RejoinOperation. topologytcp supplies a read-only TCP service/client. Management writes remain with one active owner; this is not a consensus protocol.
 
 ManagedFailover atomically reserves an epoch and switch intent before changing survivor roles. Resume handles a role persisted before its reply was lost. RejoinController uses the generic RejoinBackend for actual fencing, recovery startup, synchronization, and authorized activation. Durable stages are independent of the database framework.
 
@@ -77,7 +78,17 @@ Use the `go get` command above in other projects. For local development, add `re
 
 The former `db-cluster` module is now **Rivulet**: directory `rivulet/`, root package `rivulet`, and module path `github.com/koleter/rivulet` instead of `dbplan/cluster`. Subpackage structure is preserved. Update consumer imports and go.mod require/replace directives; configuration keys, log and snapshot formats remain unchanged.
 
-Change old dbplan/replication imports to github.com/koleter/rivulet/replication, including the HTTP transport subpackage. The former db-replication directory and its go.mod have been removed. The new LogStore path uses v3 checkpoints and can import v2 images; the legacy Store path remains available. Older v1 data still requires explicit migration. Old binaries cannot read v3; mixed-version rolling upgrades are not guaranteed.
+Change old dbplan/replication imports to github.com/koleter/rivulet/replication. The former db-replication directory and its go.mod have been removed. The new LogStore path uses v3 checkpoints and can import v2 images; the legacy Store path remains available. Older v1 data still requires explicit migration. Old binaries cannot read v3; mixed-version rolling upgrades are not guaranteed.
+
+This change removes `replication/httptransport` and `topologyhttp`, breaking their APIs and wire compatibility. Import `replication/tcptransport` and `topologytcp`, migrate endpoints to `tcp://host:port` or `tls://host:port`, and close clients when finished. HTTP client and Middleware options no longer apply; use `topologytcp.Start` for the topology service. The management owner must also update endpoint strings in existing topology metadata.
+
+## TCP and encrypted communication
+
+TCP messages carry an `RVT1` version marker and length framing. RPC metadata and ordinary payloads remain JSON; checkpoints and recovery archives use 64 KiB raw chunks. Bounded persistent connection pools support concurrent calls, queue deadlines, context cancellation and explicit closure. Network failures and unknown outcomes never automatically replay writes; Execute tries another endpoint only after an explicit NotPrimary reply.
+
+Use `tcp://` for local development. For production, use `tls://`, a cluster-specific CA and `TLSConfig` with `RequireAndVerifyClientCert` for mTLS. Certificate SANs must match endpoint hosts, with server/client certificate usages as appropriate. TLS requires version 1.2 or newer and certificate verification; a TLS configuration rejects plaintext endpoints. Trusting a CA admits its issued identities; applications can enforce more specific member authorization through `VerifyConnection`.
+
+Client defaults are 3s ordinary RPCs, 5m streams and four connections. Server defaults are 30s requests, 3s TLS handshakes and 256 connections. JSON frames are limited to 32 MiB and raw streams to 1 GiB, configurable through Options. Use streaming APIs for large snapshots. Topology frames are limited to 8 MiB. See the [transport guide](replication/tcptransport/README.en.md) and [KV TLS examples](examples/kv/README.en.md).
 
 Incremental logging, conservative checkpoint collection, and failure recovery are implemented. OpenSegmentedLog, IndexedLogStore, bounded node caches, recovery budgets, retention limits, and threshold-based Maintain checkpoints are implemented. Legacy OpenFileLog and in-memory logs still retain their full suffix. Optional StreamMachine/StreamLogStore/CheckpointPeer interfaces support raw streamed checkpoints with segmented logs; applications can inject their storage and transport adapters. Recovery archives support raw streaming and per-transfer bandwidth throttling. Simultaneous management writers and a production SLA are not provided. See [resource control interfaces](replication/resources.go).
 

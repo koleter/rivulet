@@ -13,10 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/koleter/rivulet/internal/testcert"
 	"github.com/koleter/rivulet/replication/example/kv"
-	"github.com/koleter/rivulet/replication/httptransport"
+	"github.com/koleter/rivulet/replication/tcptransport"
 )
 
+// TestKVProcessHelper is not a standalone test: the parent test re-executes
+// this binary with DBPLAN_KV_CHILD=1 so each helper process runs serve()
+// against pre-allocated ports and a per-node data directory.
 func TestKVProcessHelper(t *testing.T) {
 	if os.Getenv("DBPLAN_KV_CHILD") != "1" {
 		return
@@ -25,12 +29,22 @@ func TestKVProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = serve(context.Background(), Options{ID: os.Getenv("DBPLAN_KV_ID"), Address: os.Getenv("DBPLAN_KV_ADDRESS"), Directory: os.Getenv("DBPLAN_KV_DIR"), Peers: peers, Primaries: map[string]string{"a": "n1", "b": "n2", "c": "n3"}, AckCount: 1})
+	secure, err := loadTLS(os.Getenv("DBPLAN_KV_TLS_CA"), os.Getenv("DBPLAN_KV_TLS_CERT"), os.Getenv("DBPLAN_KV_TLS_KEY"), "", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = serve(context.Background(), Options{ID: os.Getenv("DBPLAN_KV_ID"), Address: os.Getenv("DBPLAN_KV_ADDRESS"), Directory: os.Getenv("DBPLAN_KV_DIR"), Peers: peers, Primaries: map[string]string{"a": "n1", "b": "n2", "c": "n3"}, AckCount: 1, TLSConfig: secure})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
+// TestIndependentKVProcessesKillRestartAndInterleavedShards launches three
+// real KV processes hosting three interleaved shards, then verifies:
+// checkpoint log collection is blocked while a replica is offline, the
+// restarted replica catches up and answers reads, all state survives a full
+// kill-and-restart cycle, idempotency evidence survives restarts, and a
+// follower never spontaneously accepts primary writes.
 func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -53,7 +67,7 @@ func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 			_ = l.Close()
 		}
 	}()
-	peers := fmt.Sprintf("n1=http://%s,n2=http://%s,n3=http://%s", addresses["n1"], addresses["n2"], addresses["n3"])
+	peers := fmt.Sprintf("n1=tcp://%s,n2=tcp://%s,n3=tcp://%s", addresses["n1"], addresses["n2"], addresses["n3"])
 	children := map[string]*exec.Cmd{}
 	start := func(id string) {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestKVProcessHelper$")
@@ -92,8 +106,10 @@ func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 		_ = cmd.Wait()
 		delete(children, id)
 	}
-	client := func(id, group string) *httptransport.Client {
-		return httptransport.NewClient(httptransport.ClientOptions{URLs: []string{"http://" + addresses[id]}, Group: group})
+	client := func(id, group string) *tcptransport.Client {
+		c := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{"tcp://" + addresses[id]}, Group: group})
+		t.Cleanup(func() { _ = c.Close() })
+		return c
 	}
 	write := func(id, group, request, value string) {
 		b, _ := json.Marshal(kv.Command{ID: request, Op: "put", Key: "key", Value: value})
@@ -169,5 +185,141 @@ func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 	b, _ = json.Marshal(kv.Command{ID: "no-election", Op: "put", Key: "key", Value: "bad"})
 	if _, err = client("n2", "a").Execute(ctx, b); err == nil {
 		t.Fatal("follower spontaneously accepted primary write")
+	}
+}
+
+// Exercise the actual multi-process example independently of platform-specific
+// durable directory syncing. Each process leads one shard and follows two.
+func TestKVProcessesTCPAndMTLS(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		name := "TCP"
+		if encrypted {
+			name = "mTLS"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			ids := []string{"n1", "n2", "n3"}
+			addresses := map[string]string{}
+			listeners := map[string]net.Listener{}
+			for _, id := range ids {
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				listeners[id] = l
+				addresses[id] = l.Addr().String()
+				t.Cleanup(func() { _ = l.Close() })
+			}
+			scheme := "tcp://"
+			var authority *testcert.Authority
+			caFile := ""
+			dir := t.TempDir()
+			if encrypted {
+				scheme = "tls://"
+				authority = testcert.New(t)
+				caFile = filepath.Join(dir, "ca.pem")
+				if err := os.WriteFile(caFile, authority.PEM, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			peers := fmt.Sprintf("n1=%s%s,n2=%s%s,n3=%s%s", scheme, addresses["n1"], scheme, addresses["n2"], scheme, addresses["n3"])
+			for _, id := range ids {
+				certFile, keyFile := "", ""
+				if encrypted {
+					identity := authority.Issue(t, time.Now().Add(time.Hour))
+					certFile, keyFile = filepath.Join(dir, id+".crt"), filepath.Join(dir, id+".key")
+					if err := os.WriteFile(certFile, identity.CertPEM, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(keyFile, identity.KeyPEM, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_ = listeners[id].Close()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestKVProcessHelper$")
+				cmd.Env = append(os.Environ(), "DBPLAN_KV_CHILD=1", "DBPLAN_KV_ID="+id, "DBPLAN_KV_ADDRESS="+addresses[id], "DBPLAN_KV_PEERS="+peers, "DBPLAN_KV_DIR=", "DBPLAN_KV_TLS_CA="+caFile, "DBPLAN_KV_TLS_CERT="+certFile, "DBPLAN_KV_TLS_KEY="+keyFile)
+				stdout, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				if err = cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+				var ready struct{ ID, URL string }
+				if err = json.NewDecoder(stdout).Decode(&ready); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					t.Fatal(err, stderr.String())
+				}
+				if ready.ID != id || ready.URL != scheme+addresses[id] {
+					t.Fatal(ready)
+				}
+			}
+			client := func(id, group string) *tcptransport.Client {
+				o := tcptransport.ClientOptions{URLs: []string{scheme + addresses[id]}, Group: group}
+				if encrypted {
+					o.TLSConfig = authority.Client(t, true)
+				}
+				c := tcptransport.NewClient(o)
+				t.Cleanup(func() { _ = c.Close() })
+				return c
+			}
+			for i, group := range []string{"a", "b", "c"} {
+				primary := client(ids[i], group)
+				b, _ := json.Marshal(kv.Command{ID: "write-" + group, Op: "put", Key: "key", Value: group})
+				if _, err := primary.Execute(ctx, b); err != nil {
+					t.Fatal(err)
+				}
+				if err := primary.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range ids {
+					query, _ := json.Marshal(kv.Command{Op: "get", Key: "key"})
+					out, err := client(id, group).Read(ctx, query, 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var value kv.Result
+					if err = json.Unmarshal(out.Data, &value); err != nil || value.Value != group {
+						t.Fatal(value, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLoadTLSValidation(t *testing.T) {
+	a := testcert.New(t)
+	identity := a.Issue(t, time.Now().Add(time.Hour))
+	dir := t.TempDir()
+	ca, cert, key := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "node.crt"), filepath.Join(dir, "node.key")
+	for path, data := range map[string][]byte{ca: a.PEM, cert: identity.CertPEM, key: identity.KeyPEM} {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, err := loadTLS("", "", "", "", true, true); err != nil || c != nil {
+		t.Fatal(c, err)
+	}
+	if c, err := loadTLS(ca, cert, key, "", true, true); err != nil || c.ClientCAs == nil {
+		t.Fatal(c, err)
+	}
+	if c, err := loadTLS(ca, "", "", "", false, true); err != nil || c.RootCAs == nil {
+		t.Fatal(c, err)
+	}
+	for _, test := range []struct {
+		ca, cert, key, name string
+		serving             bool
+	}{
+		{"", cert, key, "", true}, {ca, cert, "", "", true}, {ca, "", "", "", true}, {"missing.pem", cert, key, "", true},
+	} {
+		if _, err := loadTLS(test.ca, test.cert, test.key, test.name, test.serving, true); err == nil {
+			t.Fatal("bad TLS configuration accepted", test)
+		}
 	}
 }

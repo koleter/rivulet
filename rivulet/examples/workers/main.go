@@ -1,3 +1,20 @@
+// Command workers demonstrates membership maintenance without replication.
+//
+// It builds a Membership registry on an in-memory StateStore with a 5-second
+// heartbeat timeout and an injected clock, then:
+//
+//  1. registers two workers (worker-1 carries a "pool" label),
+//  2. drains worker-1 so it stops receiving new work,
+//  3. advances the clock past the timeout and calls Expire.
+//
+// The final listing shows the two core membership guarantees: the drained
+// worker stays draining (draining is never cleared by heartbeat or expiry),
+// and the worker that simply missed heartbeats is only marked suspect —
+// timeout observation alone grants no authority to replace it.
+//
+// Run from the module root:
+//
+//	GOWORK=off go run ./examples/workers
 package main
 
 import (
@@ -15,6 +32,8 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// run drives the register/drain/expire sequence and prints member states.
 func run() error {
 	ctx := context.Background()
 	now := time.Unix(100, 0)

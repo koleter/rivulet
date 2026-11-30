@@ -1,0 +1,66 @@
+# TCP 复制传输
+
+[中文](README.md) | [English](README.en.md)
+
+此包替代原 `httptransport`，直接通过 TCP 交换带版本和长度边界的消息。普通 RPC 使用 JSON 载荷；协议不包含 HTTP。它实现 `Peer`、`CheckpointPeer` 和 `RecoveryArchiver`，可直接注入 `replication.Options.Downstream`。
+
+## 基本用法
+
+```go
+server, err := tcptransport.Start(tcptransport.ServerOptions{
+    Address: "127.0.0.1:7101",
+    Groups: map[string]*replication.Node{"orders": node},
+})
+if err != nil { return err }
+defer server.Close(context.Background())
+
+client := tcptransport.NewClient(tcptransport.ClientOptions{
+    URLs: []string{server.URL()}, Group: "orders",
+})
+defer client.Close()
+status, err := client.Status(ctx)
+```
+
+地址必须是 `tcp://host:port` 或 `tls://host:port`。一个服务可以承载多个复制组。除 Execute 可以配置多个候选节点外，其余操作要求一个明确的节点地址。
+
+## TLS 与 mTLS
+
+通过 `tls.LoadX509KeyPair` 读取身份，使用 `x509.NewCertPool` 和 `AppendCertsFromPEM` 建立信任池，检查所有读取和解析错误，然后配置：
+
+```go
+nodeTLS := &tls.Config{
+    MinVersion: tls.VersionTLS12,
+    Certificates: []tls.Certificate{identity},
+    RootCAs: clusterCA,
+    ClientCAs: clusterCA,
+    ClientAuth: tls.RequireAndVerifyClientCert,
+}
+```
+
+把配置同时传给服务端和节点间客户端的 `TLSConfig`。服务端 `URL()` 自动返回 `tls://`；客户端校验链和地址主机名，服务端校验客户端证书。节点证书需要 serverAuth/clientAuth 用途及匹配连接地址的 SAN。仅验证服务端的 TLS 可省略 ClientAuth/ClientCAs，客户端可不提供证书。为每个集群使用独立 CA；额外的节点身份授权可通过 `tls.Config.VerifyConnection` 实施。
+
+库克隆 TLS 配置并将最低版本提高到 TLS 1.2。拒绝 `InsecureSkipVerify`、不校验证书的客户端认证模式，以及携带 TLSConfig 的 `tcp://` 地址。仅提供 `tls://` 而省略客户端 TLSConfig 时使用系统信任根。证书文件和签发、轮换由应用负责；库不读取配置文件。[KV 示例](../../examples/kv/README.md)演示证书文件参数。
+
+## 超时、资源和重试
+
+| 配置 | 客户端默认值 | 服务端默认值 |
+| --- | --- | --- |
+| 普通请求超时 | Timeout：3 秒 | RequestTimeout：30 秒 |
+| 流传输总超时 | StreamTimeout：5 分钟 | StreamTimeout：5 分钟 |
+| 空闲连接期限 | IdleTimeout：15 秒 | IdleTimeout：30 秒 |
+| TLS 握手 | 受连接/RPC 超时约束 | HandshakeTimeout：3 秒 |
+| 连接数上限 | MaxConnections：4，含空闲连接 | MaxConnections：256 |
+| JSON 帧上限 | MaxFrameBytes：32 MiB | MaxFrameBytes：32 MiB |
+| 原始流总大小上限 | MaxStreamBytes：1 GiB | MaxStreamBytes：1 GiB |
+
+零值选择默认值，负值或非法上限会被拒绝。NewClient 保持单返回值风格，配置错误在首次请求时返回；Start 直接返回配置错误。两端应配置兼容的限制，调用方的更早截止时间优先。超时覆盖排队、拨号及传输；客户端取消关闭当前连接，服务端操作受请求截止时间及服务关闭约束。上传方提供的 Reader 还应能自行响应其底层读取取消。
+
+每条连接串行交换一组请求/响应，连接池支持并发。空闲连接失效或网络断开时，本次请求返回错误，后续调用可以建立新连接。所有网络错误都不会自动重放当前请求；Execute 仅在明确收到 NotPrimary 时尝试下一节点。未知写入结果必须由业务按原幂等 ID 查询或重试。
+
+Close 会中断活动请求并释放连接。服务端 Close 停止接入、取消请求并等待处理器直到传入上下文截止；被中断的写入可能结果不确定。检查服务端 Errors 通道以发现监听失败。
+
+## 快照与恢复
+
+SyncCheckpoint 使用原始分块流接入空副本引导；OpenRecoveryArchive/InstallRecoveryArchive 以相同方式下载和安装恢复归档。每块最大 64 KiB，声明长度与终止边界均校验；归档的摘要、epoch 和恢复权限仍由复制核心验证。完整消费下载流后复用连接，提前关闭则丢弃连接；调用者必须关闭 Reader。流式传输绕过单条 JSON 帧限制，但仍受 MaxStreamBytes、TransferOptions 和截止时间约束。
+
+恢复 RPC 必须通过服务端 `AllowRejoin: true` 显式开启。安装归档不自动激活节点，隔离状态和 ActivateRejoin 的提交证据约束保持有效。角色切换、维护释放等管理操作继续使用 Go API/应用控制后端，不新增远程管理写入权限。

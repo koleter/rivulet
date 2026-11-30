@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/koleter/rivulet"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,17 +68,17 @@ func TestOpaqueApplicationAndReplicationPolicies(t *testing.T) {
 				}
 				return r.NewMemoryStore()
 			}
-			f2 := makeNode(t, r.Options{ID: "f2", Group: "counter", Epoch: 1, Role: r.Follower, Store: store("f2")})
+			f2 := makeNode(t, r.Options{ID: "f2", Group: "counter", Epoch: 1, Role: rivulet.Follower, Store: store("f2")})
 			var children []r.Peer
 			if c.cascade {
 				children = []r.Peer{f2}
 			}
-			f1 := makeNode(t, r.Options{ID: "f1", Group: "counter", Epoch: 1, Role: r.Follower, Store: store("f1"), Downstream: children})
+			f1 := makeNode(t, r.Options{ID: "f1", Group: "counter", Epoch: 1, Role: rivulet.Follower, Store: store("f1"), Downstream: children})
 			peers := []r.Peer{f1, f2}
 			if c.cascade {
 				peers = []r.Peer{f1}
 			}
-			p := makeNode(t, r.Options{ID: "p", Group: "counter", Epoch: 1, Role: r.Primary, Store: store("p"), Members: []string{"f1", "f2"}, Downstream: peers, AckPolicy: c.policy, AckCondition: c.condition})
+			p := makeNode(t, r.Options{ID: "p", Group: "counter", Epoch: 1, Role: rivulet.Primary, Store: store("p"), Members: []string{"f1", "f2"}, Downstream: peers, AckPolicy: c.policy, AckCondition: c.condition})
 			for i := 0; i < 2; i++ {
 				if _, err := p.Execute(context.Background(), payload("same", 42)); err != nil {
 					t.Fatal(err)
@@ -94,7 +95,7 @@ func TestOpaqueApplicationAndReplicationPolicies(t *testing.T) {
 }
 func TestPersistenceSnapshotAndChecksum(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "counter.state")
-	o := r.Options{ID: "p", Group: "counter", Epoch: 1, Role: r.Primary, Store: fileStore(t, path)}
+	o := r.Options{ID: "p", Group: "counter", Epoch: 1, Role: rivulet.Primary, Store: fileStore(t, path)}
 	p := makeNode(t, o)
 	if _, err := p.Execute(context.Background(), payload("one", 7)); err != nil {
 		t.Fatal(err)
@@ -108,14 +109,14 @@ func TestPersistenceSnapshotAndChecksum(t *testing.T) {
 	if value(t, p) != 7 {
 		t.Fatal("restart lost state")
 	}
-	f := makeNode(t, r.Options{ID: "f", Group: "counter", Epoch: 1, Role: r.Follower})
+	f := makeNode(t, r.Options{ID: "f", Group: "counter", Epoch: 1, Role: rivulet.Follower})
 	if err = f.Install(context.Background(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if value(t, f) != 7 {
 		t.Fatal("snapshot lost state")
 	}
-	if err = f.ChangeRole(2, r.Follower, 1); err != nil {
+	if err = f.ChangeRole(2, rivulet.Follower, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.Sync(context.Background(), r.Frame{Group: "counter", Epoch: 1}); err == nil {
@@ -139,7 +140,7 @@ func TestTimeoutAndExplicitDegradation(t *testing.T) {
 		if fallback {
 			policy = r.Degrade{To: r.Count(0)}
 		}
-		p := makeNode(t, r.Options{ID: "p", Group: "counter", Epoch: 1, Role: r.Primary, Members: []string{"f"}, Downstream: []r.Peer{dead{}}, AckPolicy: r.All{}, Timeout: time.Millisecond, TimeoutPolicy: policy})
+		p := makeNode(t, r.Options{ID: "p", Group: "counter", Epoch: 1, Role: rivulet.Primary, Members: []string{"f"}, Downstream: []r.Peer{dead{}}, AckPolicy: r.All{}, Timeout: time.Millisecond, TimeoutPolicy: policy})
 		result, err := p.Execute(context.Background(), payload("one", 1))
 		if fallback {
 			if err != nil || !result.Degraded {
@@ -152,13 +153,13 @@ func TestTimeoutAndExplicitDegradation(t *testing.T) {
 			}
 		}
 	}
-	if _, err := r.New(r.Options{ID: "p", Group: "counter", Epoch: 1, Role: r.Primary, Store: r.NewMemoryStore(), NewStateMachine: counter.New, AckCondition: r.Durable{}}); err == nil {
+	if _, err := r.New(r.Options{ID: "p", Group: "counter", Epoch: 1, Role: rivulet.Primary, Store: r.NewMemoryStore(), NewStateMachine: counter.New, AckCondition: r.Durable{}}); err == nil {
 		t.Fatal("memory advertised durability")
 	}
 }
 
 func TestMalformedFrameDoesNotPartiallyAppend(t *testing.T) {
-	p := makeNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary})
+	p := makeNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary})
 	if _, err := p.Execute(context.Background(), payload("one", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestMalformedFrameDoesNotPartiallyAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.Entries = append(source.Entries, r.Entry{LSN: 2, Epoch: 1, Digest: "invalid"})
-	f := makeNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: r.Follower})
+	f := makeNode(t, r.Options{ID: "f", Group: "g", Epoch: 1, Role: rivulet.Follower})
 	if _, err = f.Sync(context.Background(), r.Frame{Group: "g", Epoch: 1, Entries: source.Entries}); err == nil {
 		t.Fatal("invalid log accepted")
 	}

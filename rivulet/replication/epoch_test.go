@@ -2,6 +2,7 @@ package replication_test
 
 import (
 	"context"
+	"github.com/koleter/rivulet"
 	"testing"
 
 	r "github.com/koleter/rivulet/replication"
@@ -9,11 +10,11 @@ import (
 
 func TestCoordinatorEpochCannotAppendOrQueryAfterGenerationChange(t *testing.T) {
 	ctx := context.Background()
-	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: r.Primary})
+	n := walNode(t, r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary})
 	if _, err := n.ExecuteAtEpoch(ctx, payload("one", 3), 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.ChangeRole(2, r.Primary, 1); err != nil {
+	if err := n.ChangeRole(2, rivulet.Primary, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := n.ExecuteAtEpoch(ctx, payload("stale", 100), 1); err == nil {

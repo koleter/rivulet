@@ -12,12 +12,19 @@ type RejoinBackend interface {
 	Synchronize(context.Context, RejoinPlan) (RejoinEvidence, error)
 	Activate(context.Context, RejoinPlan, RejoinEvidence) error
 }
+
+// RejoinController runs a member of the Recovering map through isolation,
+// recovery startup, synchronization and authorized activation. Each stage is
+// persisted before the next runs, so the operation survives crashes.
 type RejoinController struct {
 	Store   TopologyStore
 	Fencer  Fencer
 	Backend RejoinBackend
 }
 
+// Begin registers a new rejoin operation for a recovering member (or resumes
+// the existing one) and starts executing it. Rejoin never changes the member
+// set, the primary, or the group's ACK requirements.
 func (c RejoinController) Begin(ctx context.Context, id, group, node string) (RejoinOperation, error) {
 	if c.Store == nil || c.Fencer == nil || c.Backend == nil || id == "" {
 		return RejoinOperation{}, fmt.Errorf("store and operation ID required")
@@ -53,6 +60,10 @@ func (c RejoinController) Begin(ctx context.Context, id, group, node string) (Re
 	}
 	return c.Resume(ctx, id)
 }
+
+// Resume advances the persisted rejoin operation through its stages:
+// fence at the old epoch, quarantine, synchronize, then durable authorization
+// BEFORE the follower is exposed as active again.
 func (c RejoinController) Resume(ctx context.Context, id string) (RejoinOperation, error) {
 	if c.Store == nil || c.Fencer == nil || c.Backend == nil {
 		return RejoinOperation{}, fmt.Errorf("store, real fencer and rejoin backend required")
@@ -121,6 +132,10 @@ type ManagedFailover struct {
 	Evidence  CommitEvidence
 }
 
+// Switch performs a durable, resumable failover: fence the old primary, prove
+// the committed prefix, select the candidate, then atomically reserve the new
+// epoch and switch intent in the topology before changing any survivor's role.
+// It resumes an in-flight intent instead of failing when one already exists.
 func (c ManagedFailover) Switch(ctx context.Context, s Switch) (string, error) {
 	if c.Store == nil || c.Fencer == nil || c.Promotion == nil || c.Evidence == nil {
 		return "", fmt.Errorf("complete managed failover dependencies required")
@@ -202,6 +217,10 @@ func (c ManagedFailover) Switch(ctx context.Context, s Switch) (string, error) {
 	}
 	return c.Resume(ctx, s.Group, s.Targets)
 }
+
+// Resume finishes a persisted switch intent: it drives every surviving member
+// to the reserved epoch and role, publishes the receipt, and then releases
+// maintenance state through the optional SwitchRecoveryTarget adapters.
 func (c ManagedFailover) Resume(ctx context.Context, group string, targets map[string]Target) (string, error) {
 	if c.Store == nil {
 		return "", fmt.Errorf("topology store required")

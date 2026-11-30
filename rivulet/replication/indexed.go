@@ -3,6 +3,7 @@ package replication
 import (
 	"bytes"
 	"fmt"
+	"github.com/koleter/rivulet"
 )
 
 // LogHead describes a log without loading its suffix. Checkpoint still owns a
@@ -22,6 +23,7 @@ type IndexedLogStore interface {
 	Head() (LogHead, error)
 }
 
+// headOf derives the LogHead summary of a fully materialized log state.
 func headOf(s LogState) LogHead {
 	h := LogHead{Metadata: s.Metadata, Checkpoint: s.Checkpoint, LastIndex: s.Checkpoint.Index, LastEpoch: s.Checkpoint.Epoch, LastDigest: s.Checkpoint.Digest}
 	if len(s.Entries) > 0 {
@@ -31,16 +33,20 @@ func headOf(s LogState) LogHead {
 	return h
 }
 
+// ValidateLogHead checks log head consistency, including the checkpoint's
+// inline state checksum.
 func ValidateLogHead(h LogHead) error {
 	return validateLogHead(h, true)
 }
 
+// validateLogHead checks head consistency; checksum controls whether the
+// checkpoint's inline state checksum is verified.
 func validateLogHead(h LogHead, checksum bool) error {
 	m, c := h.Metadata, h.Checkpoint
 	if err := validateMaintenance(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrCorruptLog, err)
 	}
-	if m.ID == "" || m.Group == "" || m.Epoch == 0 || (m.Role != Primary && m.Role != Follower && m.Role != Recovering && m.Role != Maintenance) || m.Commit < c.Index || m.Commit > h.LastIndex || h.LastIndex < c.Index || h.LastIndex == ^uint64(0) {
+	if m.ID == "" || m.Group == "" || m.Epoch == 0 || (m.Role != rivulet.Primary && m.Role != rivulet.Follower && m.Role != rivulet.Recovering && m.Role != rivulet.Maintenance) || m.Commit < c.Index || m.Commit > h.LastIndex || h.LastIndex < c.Index || h.LastIndex == ^uint64(0) {
 		return fmt.Errorf("%w: metadata or log boundary", ErrCorruptLog)
 	}
 	if c.Index == 0 {
@@ -57,12 +63,14 @@ func validateLogHead(h LogHead, checksum bool) error {
 	} else if h.LastEpoch == 0 || h.LastEpoch > m.Epoch || h.LastDigest == "" {
 		return fmt.Errorf("%w: invalid tail", ErrCorruptLog)
 	}
-	if m.RejoinCommit > m.Commit || (m.RejoinID == "" && (m.RejoinCommit != 0 || m.RejoinDigest != "")) || (m.RejoinCommit > 0 && m.RejoinDigest == "") || (m.RejoinCommit == 0 && m.RejoinDigest != "") || (m.Role == Recovering && m.RejoinID == "") {
+	if m.RejoinCommit > m.Commit || (m.RejoinID == "" && (m.RejoinCommit != 0 || m.RejoinDigest != "")) || (m.RejoinCommit > 0 && m.RejoinDigest == "") || (m.RejoinCommit == 0 && m.RejoinDigest != "") || (m.Role == rivulet.Recovering && m.RejoinID == "") {
 		return fmt.Errorf("%w: invalid activation proof", ErrCorruptLog)
 	}
 	return nil
 }
 
+// ValidateLogAppend checks that entries extend the head's log continuously
+// and consistently.
 func ValidateLogAppend(h LogHead, entries []Entry) error {
 	if uint64(len(entries)) >= ^uint64(0)-h.LastIndex {
 		return fmt.Errorf("log index overflow")
@@ -70,6 +78,8 @@ func ValidateLogAppend(h LogHead, entries []Entry) error {
 	return validateEntries(entries, h.LastIndex, h.LastDigest, h.Metadata.Epoch)
 }
 
+// ValidateLogMetadata checks that m is a legal monotonic successor of the
+// head's current metadata.
 func ValidateLogMetadata(h LogHead, m LogMetadata) error {
 	old := h.Metadata
 	next := h
@@ -83,6 +93,7 @@ func ValidateLogMetadata(h LogHead, m LogMetadata) error {
 	return nil
 }
 
+// Head returns the current log head, cloning the checkpoint state.
 func (j *journal) Head() (LogHead, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

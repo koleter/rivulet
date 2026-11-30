@@ -21,6 +21,8 @@ type ConfigurationReplica interface {
 	ReleaseConfiguration(context.Context, rivulet.ConfigurationTicket) error
 }
 
+// configurationDigest fingerprints a configuration ticket so retries and
+// stored state can be compared durably.
 func configurationDigest(t rivulet.ConfigurationTicket) string {
 	return digest(struct {
 		Plan   rivulet.PlacementPlan
@@ -29,10 +31,16 @@ func configurationDigest(t rivulet.ConfigurationTicket) string {
 		Cut    uint64
 	}{t.Operation.Plan, t.Operation.Before, t.Node, t.Operation.RequiredCommit})
 }
+
+// recoveryPosition builds this node's current recovery anchor. The caller
+// must hold n.mu.
 func (n *Node) recoveryPosition() RecoveryAnchor {
 	d, _ := n.digestAt(n.image.Commit)
 	return RecoveryAnchor{Node: n.image.ID, Group: n.image.Group, Epoch: n.image.Epoch, Committed: n.image.Commit, Digest: d, Operation: n.image.PendingConfiguration}
 }
+
+// RecoveryPosition reports this node's durable committed boundary as a
+// recovery anchor.
 func (n *Node) RecoveryPosition(ctx context.Context) (RecoveryAnchor, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -44,6 +52,9 @@ func (n *Node) RecoveryPosition(ctx context.Context) (RecoveryAnchor, error) {
 	}
 	return n.recoveryPosition(), nil
 }
+
+// ProtectLog pins the retained log under a configuration operation so a
+// fenced recovery can still read the required committed prefix.
 func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -53,7 +64,7 @@ func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
-	if id == "" || n.image.Role != Primary || n.image.Epoch != epoch || (n.image.RetentionID != "" && n.image.RetentionID != id) {
+	if id == "" || n.image.Role != rivulet.Primary || n.image.Epoch != epoch || (n.image.RetentionID != "" && n.image.RetentionID != id) {
 		return E(Conflict, "invalid log retention operation")
 	}
 	if n.image.RetentionID == id {
@@ -63,6 +74,8 @@ func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	n.image.RetentionFloor = n.image.Commit
 	return n.persist()
 }
+
+// ReleaseLog removes the log retention pin established by ProtectLog.
 func (n *Node) ReleaseLog(ctx context.Context, id string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -79,6 +92,9 @@ func (n *Node) ReleaseLog(ctx context.Context, id string) error {
 	n.image.RetentionFloor = 0
 	return n.persist()
 }
+
+// FreezeConfiguration discards the uncommitted suffix, records the pending
+// configuration operation, and returns the frozen recovery anchor.
 func (n *Node) FreezeConfiguration(ctx context.Context, id string, epoch uint64) (RecoveryAnchor, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -106,6 +122,10 @@ func (n *Node) FreezeConfiguration(ctx context.Context, id string, epoch uint64)
 	}
 	return n.recoveryPosition(), nil
 }
+
+// ExportCommittedDelta returns up to limit entries (and at most maxBytes of
+// payload) committed after the anchor's position, for configuration
+// synchronization.
 func (n *Node) ExportCommittedDelta(ctx context.Context, a RecoveryAnchor, limit, maxBytes int) (Frame, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -116,7 +136,7 @@ func (n *Node) ExportCommittedDelta(ctx context.Context, a RecoveryAnchor, limit
 	if err := n.storageAvailable(); err != nil {
 		return frame, err
 	}
-	if n.image.Role != Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Operation == "" || a.Operation != n.image.RetentionID || a.Committed > n.image.Commit {
+	if n.image.Role != rivulet.Primary || a.Group != n.image.Group || a.Epoch != n.image.Epoch || a.Operation == "" || a.Operation != n.image.RetentionID || a.Committed > n.image.Commit {
 		return frame, E(Conflict, "invalid committed delta authority")
 	}
 	d, ok := n.digestAt(a.Committed)
@@ -148,9 +168,15 @@ func (n *Node) ExportCommittedDelta(ctx context.Context, a RecoveryAnchor, limit
 	}
 	return frame, nil
 }
+
+// SyncConfiguration applies one configuration-synchronization frame on this
+// quarantined node during the pending configuration operation.
 func (n *Node) SyncConfiguration(ctx context.Context, id string, frame Frame) ([]Receipt, error) {
 	return n.syncFrame(ctx, frame, id)
 }
+
+// Configure installs a published configuration ticket, advancing the epoch
+// and role; promotion carries the new replication settings for primaries.
 func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, promotion *PrimaryOptions) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -162,7 +188,7 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	}
 	op := t.Operation
 	p := op.Plan
-	if t.Node != n.image.ID || p.Group != n.image.Group || p.ExpectedEpoch == ^uint64(0) || rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementCutover) || n.image.PendingConfiguration != t.ID() || (t.Role() != Recovering && n.image.Commit != op.RequiredCommit) || n.image.Commit > op.RequiredCommit {
+	if t.Node != n.image.ID || p.Group != n.image.Group || p.ExpectedEpoch == ^uint64(0) || rivulet.PlacementStageNumber(op.Stage) < rivulet.PlacementStageNumber(rivulet.PlacementCutover) || n.image.PendingConfiguration != t.ID() || (t.Role() != rivulet.Recovering && n.image.Commit != op.RequiredCommit) || n.image.Commit > op.RequiredCommit {
 		return E(Conflict, "configuration ticket/cut differs")
 	}
 	digest := configurationDigest(t)
@@ -192,7 +218,7 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	n.options.Downstream = nil
 	n.options.AckPolicy = Count(0)
 	n.options.AckCondition = Received{}
-	if t.Role() == Primary {
+	if t.Role() == rivulet.Primary {
 		n.options.Members = append([]string(nil), promotion.Members...)
 		n.options.Downstream = append([]Peer(nil), promotion.Downstream...)
 		n.options.AckPolicy = promotion.AckPolicy
@@ -206,13 +232,16 @@ func (n *Node) Configure(ctx context.Context, t rivulet.ConfigurationTicket, pro
 	n.image.ConfigurationID = t.ID()
 	n.image.ConfigurationDigest = digest
 	n.image.Maintenance = MaintenanceState{}
-	if t.Role() == Recovering {
+	if t.Role() == rivulet.Recovering {
 		n.image.RejoinID = "removed:" + p.ID
 		n.image.RejoinCommit = 0
 		n.image.RejoinDigest = ""
 	}
 	return n.persist()
 }
+
+// ReleaseConfiguration clears a published configuration ticket and any
+// retention pin it still owns.
 func (n *Node) ReleaseConfiguration(ctx context.Context, t rivulet.ConfigurationTicket) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -232,6 +261,9 @@ func (n *Node) ReleaseConfiguration(ctx context.Context, t rivulet.Configuration
 	}
 	return n.persist()
 }
+
+// restoreConfiguration validates the startup configuration ticket against
+// recovered state; loaded reports whether durable local state was found.
 func (n *Node) restoreConfiguration(loaded bool) error {
 	t := *n.options.Configuration
 	op := t.Operation
@@ -243,14 +275,14 @@ func (n *Node) restoreConfiguration(loaded bool) error {
 		return fmt.Errorf("configuration startup requires original replica recovery evidence")
 	}
 	if n.image.Epoch == p.ExpectedEpoch {
-		role := Follower
+		role := rivulet.Follower
 		if n.image.ID == op.Before.Primary {
-			role = Primary
+			role = rivulet.Primary
 		}
 		if !rivulet.Contains(op.OldMembers(), n.image.ID) {
-			role = Recovering
+			role = rivulet.Recovering
 		}
-		if n.image.Role != role || (role == Recovering && n.image.RejoinID != p.OperationID()) {
+		if n.image.Role != role || (role == rivulet.Recovering && n.image.RejoinID != p.OperationID()) {
 			return fmt.Errorf("configuration old role differs")
 		}
 	} else if n.image.ConfigurationID != t.ID() || n.image.ConfigurationDigest != configurationDigest(t) || n.image.Role != t.Role() {

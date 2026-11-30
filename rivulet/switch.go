@@ -16,12 +16,16 @@ type SwitchTicket struct {
 	Role                                 Role
 }
 
+// Validate checks the internal consistency of the ticket: unique old and new
+// primaries, consecutive epochs, and a role matching the promoted node.
 func (t SwitchTicket) Validate() error {
 	if t.Group == "" || t.Node == "" || t.OldPrimary == "" || t.NewPrimary == "" || t.OldPrimary == t.NewPrimary || t.Node == t.OldPrimary || t.PreviousEpoch == 0 || t.Epoch == 0 || t.PreviousEpoch+1 != t.Epoch || (t.Role != Primary && t.Role != Follower) || (t.Role == Primary) != (t.Node == t.NewPrimary) {
 		return fmt.Errorf("invalid switch ticket")
 	}
 	return nil
 }
+
+// ID returns a stable hash identifying this ticket for status comparison.
 func (t SwitchTicket) ID() string {
 	b, _ := json.Marshal(t)
 	h := sha256.Sum256(b)
@@ -29,6 +33,7 @@ func (t SwitchTicket) ID() string {
 }
 
 // Ticket is available both before publication and from its durable receipt.
+// It fails when no switch is pending or the node is fenced (recovering).
 func (g GroupInfo) Ticket(node string) (SwitchTicket, error) {
 	p := g.Switch
 	if p == nil {
@@ -53,11 +58,15 @@ func (g GroupInfo) Ticket(node string) (SwitchTicket, error) {
 }
 
 // SwitchRecoveryTarget is optional for application-defined Target adapters.
+// It releases maintenance state after the switch receipt is published.
 type SwitchRecoveryTarget interface {
 	Target
 	ReleaseSwitch(context.Context, SwitchTicket) error
 }
 
+// releaseSwitch frees maintenance state on every non-recovering survivor.
+// Nodes already matching the published topology are skipped; the rest must
+// implement SwitchRecoveryTarget or the release fails closed.
 func releaseSwitch(ctx context.Context, g GroupInfo, targets map[string]Target) error {
 	for _, id := range append(append([]string(nil), g.Followers...), g.Primary) {
 		if g.Recovering[id] != 0 {
