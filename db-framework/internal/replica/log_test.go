@@ -33,7 +33,7 @@ func (e *measuredEngine) Write(updates []storage.Update) error {
 func TestEngineLogWritesIndividualRecordsAndChecksMetadata(t *testing.T) {
 	engine := &measuredEngine{Engine: storage.NewMemory()}
 	defer engine.Close()
-	n, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine})
+	n, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}

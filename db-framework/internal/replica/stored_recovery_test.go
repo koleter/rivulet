@@ -39,7 +39,7 @@ func TestApplicationCacheAheadOfCommitIsNeverTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	fault := &commitFault{IndexedLogStore: log.(r.IndexedLogStore)}
-	n, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine, LogStore: fault})
+	n, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary, LogStore: fault}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestApplicationCacheAheadOfCommitIsNeverTrusted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err = New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine, LogStore: log})
+	n, err = New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary, LogStore: log}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestLargeCheckpointStreamsOverHTTPAndRestarts(t *testing.T) {
 	}
 	engine := open("p")
 	defer func() { _ = engine.Close() }()
-	p, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine})
+	p, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,13 +123,13 @@ func TestLargeCheckpointStreamsOverHTTPAndRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine = open("p")
-	p, err = New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine})
+	p, err = New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
 	fEngine := open("f")
 	defer fEngine.Close()
-	f, err := New(Options{ID: "f", Shard: "g", Epoch: 1, Role: Follower, Engine: fEngine})
+	f, err := New(Options{Options: r.Options{ID: "f", Group: "g", Epoch: 1, Role: Follower}, Engine: fEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,12 +213,12 @@ func TestIncrementalShippingBootstrapsEmptyReplicaWithStream(t *testing.T) {
 	defer pEngine.Close()
 	fEngine := storage.NewMemory()
 	defer fEngine.Close()
-	f, err := New(Options{ID: "f", Shard: "g", Epoch: 1, Role: Follower, Engine: fEngine})
+	f, err := New(Options{Options: r.Options{ID: "f", Group: "g", Epoch: 1, Role: Follower}, Engine: fEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
 	peer := &swappedPeer{target: f}
-	p, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: pEngine, Members: []string{"f"}, Downstream: []r.Peer{peer}})
+	p, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary, Members: []string{"f"}, Downstream: []r.Peer{peer}}, Engine: pEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestIncrementalShippingBootstrapsEmptyReplicaWithStream(t *testing.T) {
 	_ = f.Close()
 	empty := storage.NewMemory()
 	defer empty.Close()
-	f, err = New(Options{ID: "f", Shard: "g", Epoch: 1, Role: Follower, Engine: empty})
+	f, err = New(Options{Options: r.Options{ID: "f", Group: "g", Epoch: 1, Role: Follower}, Engine: empty})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestCorruptExecutionCacheStopsServingAndRebuilds(t *testing.T) {
 	ctx := context.Background()
 	engine := storage.NewMemory()
 	defer engine.Close()
-	n, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine})
+	n, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestCorruptExecutionCacheStopsServingAndRebuilds(t *testing.T) {
 		t.Fatal("corrupt cache was served", err)
 	}
 	_ = n.Close()
-	n, err = New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine})
+	n, err = New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}

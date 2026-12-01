@@ -79,27 +79,18 @@ type PrimaryOptions struct {
 // diskImage is the durable replication image: the checkpoint at Base plus the
 // contiguous in-memory suffix after it.
 type diskImage struct {
-	Maintenance                                                             MaintenanceState
-	Version                                                                 int // image format version: 2 legacy whole-state, 3 incremental log
-	ID, Group                                                               string
-	Epoch                                                                   uint64
-	Role                                                                    rivulet.Role
-	RejoinID                                                                string `json:",omitempty"`
-	RejoinCommit                                                            uint64 `json:",omitempty"`
-	RejoinDigest                                                            string `json:",omitempty"`
-	Entries                                                                 []Entry
-	Commit                                                                  uint64
-	State                                                                   []byte // legacy whole-state snapshot, verified against replay
-	Base                                                                    uint64 // checkpoint index; 0 means no checkpoint
-	BaseEpoch                                                               uint64
-	BaseDigest                                                              string
-	BaseState                                                               []byte
-	BaseChecksum                                                            string
-	BaseStreamed                                                            bool   `json:",omitempty"` // checkpoint payload lives in the log backend, not inline
-	BaseSize                                                                int64  `json:",omitempty"`
-	PendingConfiguration, ConfigurationID, ConfigurationDigest, RetentionID string `json:",omitempty"`
-	RetentionFloor                                                          uint64 `json:",omitempty"`
-	RestoredArchive                                                         string `json:",omitempty"`
+	LogMetadata
+
+	Version      int // image format version: 2 legacy whole-state, 3 incremental log
+	Entries      []Entry
+	State        []byte // legacy whole-state snapshot, verified against replay
+	Base         uint64 // checkpoint index; 0 means no checkpoint
+	BaseEpoch    uint64
+	BaseDigest   string
+	BaseState    []byte
+	BaseChecksum string
+	BaseStreamed bool  `json:",omitempty"` // checkpoint payload lives in the log backend, not inline
+	BaseSize     int64 `json:",omitempty"`
 }
 
 // Node hosts one replication role for one group.
@@ -184,7 +175,14 @@ func New(o Options) (*Node, error) {
 			return nil, fmt.Errorf("switch ticket identity mismatch")
 		}
 	}
-	n := &Node{options: o, machine: o.NewStateMachine(), image: diskImage{Version: 2, ID: o.ID, Group: o.Group, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID}}
+	n := &Node{
+		options: o,
+		machine: o.NewStateMachine(),
+		image: diskImage{
+			LogMetadata: LogMetadata{ID: o.ID, Group: o.Group, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID},
+			Version:     2,
+		},
+	}
 	if n.machine == nil {
 		return nil, fmt.Errorf("state-machine factory returned nil")
 	}

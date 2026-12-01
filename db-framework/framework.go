@@ -295,7 +295,33 @@ func (f *Framework) Start(ctx context.Context) (err error) {
 					role = replication.Maintenance
 				}
 			}
-			n, e := replica.New(replica.Options{Configuration: configuration, SwitchRecovery: ticket, RejoinID: rejoinID, LogStore: log, BatchEntries: s.BatchEntries, BatchBytes: s.BatchBytes, CacheEntries: s.CacheEntries, CacheBytes: s.CacheBytes, Recovery: s.Recovery, CheckpointEntries: s.CheckpointEntries, MaxLogEntries: s.MaxLogEntries, ID: id, Shard: s.ID, Epoch: s.Epoch, Role: role, Engine: engine, Members: members, Downstream: peers, AckPolicy: policy, AckCondition: condition, Timeout: s.Timeout, TimeoutPolicy: s.TimeoutPolicy, Promotion: promotion})
+			n, e := replica.New(replica.Options{
+				Options: replication.Options{
+					ID:                id,
+					Group:             s.ID,
+					Epoch:             s.Epoch,
+					Role:              role,
+					RejoinID:          rejoinID,
+					SwitchRecovery:    ticket,
+					Configuration:     configuration,
+					LogStore:          log,
+					BatchEntries:      s.BatchEntries,
+					BatchBytes:        s.BatchBytes,
+					CacheEntries:      s.CacheEntries,
+					CacheBytes:        s.CacheBytes,
+					Recovery:          s.Recovery,
+					CheckpointEntries: s.CheckpointEntries,
+					MaxLogEntries:     s.MaxLogEntries,
+					Members:           members,
+					Downstream:        peers,
+					AckPolicy:         policy,
+					AckCondition:      condition,
+					Timeout:           s.Timeout,
+					TimeoutPolicy:     s.TimeoutPolicy,
+					Promotion:         promotion,
+				},
+				Engine: engine,
+			})
 			if e != nil {
 				return e
 			}

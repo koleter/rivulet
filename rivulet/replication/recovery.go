@@ -28,7 +28,7 @@ func (n *Node) last() uint64 {
 // metadata extracts the durable LogMetadata from the image. The caller must
 // hold n.mu.
 func (i diskImage) metadata() LogMetadata {
-	return LogMetadata{Maintenance: i.Maintenance, ID: i.ID, Group: i.Group, Epoch: i.Epoch, Role: i.Role, Commit: i.Commit, RejoinID: i.RejoinID, RejoinCommit: i.RejoinCommit, RejoinDigest: i.RejoinDigest, PendingConfiguration: i.PendingConfiguration, ConfigurationID: i.ConfigurationID, ConfigurationDigest: i.ConfigurationDigest, RetentionID: i.RetentionID, RestoredArchive: i.RestoredArchive, RetentionFloor: i.RetentionFloor}
+	return i.LogMetadata
 }
 
 // logState converts the image into a LogState; entries are shared, not
@@ -39,8 +39,19 @@ func (i diskImage) logState() LogState {
 
 // imageFromLog converts a LogState into a version-3 diskImage.
 func imageFromLog(s LogState) diskImage {
-	m, c := s.Metadata, s.Checkpoint
-	return diskImage{Maintenance: m.Maintenance, Version: 3, ID: m.ID, Group: m.Group, Epoch: m.Epoch, Role: m.Role, Commit: m.Commit, RejoinID: m.RejoinID, RejoinCommit: m.RejoinCommit, RejoinDigest: m.RejoinDigest, Base: c.Index, BaseEpoch: c.Epoch, BaseDigest: c.Digest, BaseState: c.State, BaseChecksum: c.Checksum, BaseStreamed: c.Streamed, BaseSize: c.Size, Entries: s.Entries, PendingConfiguration: m.PendingConfiguration, ConfigurationID: m.ConfigurationID, ConfigurationDigest: m.ConfigurationDigest, RetentionID: m.RetentionID, RestoredArchive: m.RestoredArchive, RetentionFloor: m.RetentionFloor}
+	c := s.Checkpoint
+	return diskImage{
+		LogMetadata:  s.Metadata,
+		Version:      3,
+		Base:         c.Index,
+		BaseEpoch:    c.Epoch,
+		BaseDigest:   c.Digest,
+		BaseState:    c.State,
+		BaseChecksum: c.Checksum,
+		BaseStreamed: c.Streamed,
+		BaseSize:     c.Size,
+		Entries:      s.Entries,
+	}
 }
 
 // imageDigest returns the entry digest at index within an image.

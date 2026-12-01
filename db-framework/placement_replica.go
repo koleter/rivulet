@@ -246,7 +246,20 @@ func (f *Framework) AttachLearner(ctx context.Context, group, id string) error {
 			}
 		}()
 	}
-	n, err := replica.New(replica.Options{ID: node, Shard: group, Epoch: op.Before.Epoch, Role: r.Recovering, RejoinID: op.Plan.OperationID(), Engine: engine, LogStore: log, AckPolicy: r.Count(0), AckCondition: r.Received{}, Timeout: time.Second})
+	n, err := replica.New(replica.Options{
+		Options: r.Options{
+			ID:           node,
+			Group:        group,
+			Epoch:        op.Before.Epoch,
+			Role:         r.Recovering,
+			RejoinID:     op.Plan.OperationID(),
+			LogStore:     log,
+			AckPolicy:    r.Count(0),
+			AckCondition: r.Received{},
+			Timeout:      time.Second,
+		},
+		Engine: engine,
+	})
 	if err != nil {
 		return err
 	}

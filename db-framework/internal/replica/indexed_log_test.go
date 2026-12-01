@@ -70,7 +70,7 @@ func TestIndexedEngineRecoveryAndAtomicCheckpointPublication(t *testing.T) {
 			e := &boundedEngine{Engine: base}
 			open := func() *Node {
 				t.Helper()
-				n, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: e, CacheEntries: 3, CacheBytes: 1000})
+				n, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary, CacheEntries: 3, CacheBytes: 1000}, Engine: e})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -129,7 +129,7 @@ func TestV3MigrationAndMissingIndexedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: engine, LogStore: legacy})
+	n, err := New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary, LogStore: legacy}, Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestV3MigrationAndMissingIndexedEntry(t *testing.T) {
 	if err = engine.Write([]storage.Update{{Key: key, Delete: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = New(Options{ID: "p", Shard: "g", Epoch: 1, Role: Primary, Engine: e}); !errors.Is(err, r.ErrCorruptLog) {
+	if _, err = New(Options{Options: r.Options{ID: "p", Group: "g", Epoch: 1, Role: Primary}, Engine: e}); !errors.Is(err, r.ErrCorruptLog) {
 		t.Fatal("missing entry not rejected", err)
 	}
 }

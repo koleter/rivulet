@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/koleter/rivulet"
 	"io"
-	"time"
 
 	core "dbplan/framework/api"
 	"dbplan/framework/internal/execution"
@@ -20,26 +18,8 @@ import (
 
 type Node struct{ *r.Node }
 type Options struct {
-	ID, Shard                string
-	Epoch                    uint64
-	Role                     r.Role
-	RejoinID                 string
-	SwitchRecovery           *rivulet.SwitchTicket
-	Engine                   storage.Engine
-	LogStore                 r.LogStore
-	BatchEntries, BatchBytes int
-	CacheEntries, CacheBytes int
-	Recovery                 r.RecoveryBudget
-	CheckpointEntries        uint64
-	MaxLogEntries            uint64
-	Members                  []string
-	Downstream               []r.Peer
-	AckPolicy                r.AckPolicy
-	AckCondition             r.Condition
-	TimeoutPolicy            r.TimeoutPolicy
-	Timeout                  time.Duration
-	Promotion                *r.PrimaryOptions
-	Configuration            *rivulet.ConfigurationTicket
+	r.Options // Group identifies the database shard; the adapter supplies Store and NewStateMachine.
+	Engine    storage.Engine
 }
 type engineStore struct {
 	engine storage.Engine
@@ -169,13 +149,13 @@ func New(o Options) (*Node, error) {
 	if o.Engine == nil {
 		return nil, core.E(core.Invalid, "engine required")
 	}
-	if err := execution.ResetCache(o.Engine, o.Shard); err != nil {
+	if err := execution.ResetCache(o.Engine, o.Group); err != nil {
 		return nil, err
 	}
 	var factoryErr error
 	factory := func() r.StateMachine {
 		if _, ok := o.Engine.(storage.RangeScanner); ok {
-			state, err := execution.NewStored(o.Engine, o.Shard)
+			state, err := execution.NewStored(o.Engine, o.Group)
 			if err != nil {
 				factoryErr = err
 			}
@@ -186,12 +166,16 @@ func New(o Options) (*Node, error) {
 	log := o.LogStore
 	if log == nil {
 		var err error
-		log, err = openEngineLog(o.Engine, o.Shard)
+		log, err = openEngineLog(o.Engine, o.Group)
 		if err != nil {
 			return nil, err
 		}
 	}
-	n, err := r.New(r.Options{Configuration: o.Configuration, ID: o.ID, Group: o.Shard, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID, SwitchRecovery: o.SwitchRecovery, LogStore: log, BatchEntries: o.BatchEntries, BatchBytes: o.BatchBytes, CacheEntries: o.CacheEntries, CacheBytes: o.CacheBytes, Recovery: o.Recovery, CheckpointEntries: o.CheckpointEntries, MaxLogEntries: o.MaxLogEntries, Store: engineStore{o.Engine, []byte("replica/" + o.Shard + "/state")}, NewStateMachine: factory, Members: o.Members, Downstream: o.Downstream, AckPolicy: o.AckPolicy, AckCondition: o.AckCondition, Timeout: o.Timeout, TimeoutPolicy: o.TimeoutPolicy, Promotion: o.Promotion})
+	options := o.Options
+	options.LogStore = log
+	options.Store = engineStore{o.Engine, []byte("replica/" + o.Group + "/state")}
+	options.NewStateMachine = factory
+	n, err := r.New(options)
 	if err == nil && factoryErr != nil {
 		_ = n.Close()
 		err = factoryErr
