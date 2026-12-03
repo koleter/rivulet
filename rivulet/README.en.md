@@ -41,7 +41,7 @@ The membership registry and authority each require a single owner. A Fencer must
 
 ## Optional replication and shared stores
 
-The replication package accepts application bytes and a StateMachine without interpreting database commands. It supports direct/cascading topologies, Count/All/Priority acknowledgments, Received/Durable/Applied conditions, and timeout policies for waiting, returning an unknown outcome, or explicitly degrading guarantees. New memory/file LogStore implementations append individual records and catch receivers up incrementally.
+The replication package accepts application bytes and a StateMachine without interpreting database commands. Running groups enforce durable majority commitment, with Count/All/Fixed adding confirmation requirements and ReplicationTargets choosing log destinations. Timeouts return unknown outcomes or keep waiting; runtime guarantees cannot automatically degrade. Memory/file/segmented log primitives support incremental records; voting members require persistent incremental logs.
 
 MemoryStore / FileStore are implemented in the root package, with convenience aliases in the replication package. Each component needs its own Store instance, storage slot, and Path to avoid overwriting another component's state. The file implementation uses checksums, fsync, atomic rename, and directory fsync; it does not provide cross-process locking.
 
@@ -68,9 +68,15 @@ GOWORK=off go test -race ./...
 GOWORK=off go vet ./...
 GOWORK=off go run ./examples/workers
 GOWORK=off go run ./examples/counter
+GOWORK=off go run ./examples/segmented
+GOWORK=off go run ./examples/policies
+GOWORK=off go run ./examples/recovery
+GOWORK=off go run ./examples/controllers
 ```
 
-The workers example demonstrates membership maintenance. The counter example runs one primary and two replicas over real TCP connections. The [multiprocess KV example](examples/kv/README.en.md) hosts multiple shards with interleaved roles in each process. Integration tests use the root controller to promote a replication Node and continue writing without the database framework.
+The workers example demonstrates membership maintenance; counter runs a three-node TCP group and controlled handoff. The [multiprocess KV example](examples/kv/README.en.md) hosts multiple shards with interleaved roles and verifies automatic failover, TCP/mTLS, restart recovery and idempotency.
+
+The [demo coverage table](examples/README.en.md) maps features to runnable scenarios. Run `sh examples/check.sh` for all demo scenarios and module checks. The [independent manager](examples/manager/README.en.md) observes KV processes, persists and publishes global topology, and follows elections and controlled transfers. The controllers demo uses application adapters for generic recovery/placement without bypassing running groups' voting protocol.
 
 Use the `go get` command above in other projects. For local development, add `replace github.com/koleter/rivulet => /path/to/rivulet` to go.mod.
 

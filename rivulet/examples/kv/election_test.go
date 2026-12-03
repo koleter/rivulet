@@ -33,9 +33,11 @@ func TestAutomaticElectionAcrossKVProcesses(t *testing.T) {
 		listeners = append(listeners, l)
 		addresses[id] = l.Addr().String()
 	}
-	for _, l := range listeners {
-		_ = l.Close()
-	}
+	defer func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}()
 	peers := fmt.Sprintf("n1=tcp://%s,n2=tcp://%s,n3=tcp://%s", addresses["n1"], addresses["n2"], addresses["n3"])
 	dir := t.TempDir()
 	children := map[string]*exec.Cmd{}
@@ -72,7 +74,8 @@ func TestAutomaticElectionAcrossKVProcesses(t *testing.T) {
 			t.Fatal("readiness", line, err)
 		}
 	}
-	for _, id := range ids {
+	for i, id := range ids {
+		_ = listeners[i].Close()
 		start(id)
 	}
 	clients := map[string]*tcptransport.Client{}

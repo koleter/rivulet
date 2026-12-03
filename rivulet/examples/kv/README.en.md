@@ -27,6 +27,8 @@ go run ./examples/kv -action transfer -urls "$URLS" -group a -target n2
 
 Clients discover the primary before sending an operation once. Kill the current primary and the surviving majority elects a replacement. Restart it with the same identity/directory to rejoin as a follower. A requested transfer commits a target-bound intent, catches up the target and lets it win the next election; automatic failure handling remains active. External controllers can call Client.TransferLeadership(ctx,target). Inspect status after unknown transfer outcomes.
 
+Run the [independent manager](../manager/README.en.md) to observe a/b/c, persist global topology and serve TCP snapshots. Stopping it does not stop group elections. See the [demo index](../README.en.md) for coverage and the single-command verification script.
+
 Quorum is the default ACK policy. Count/-acks and All add follower confirmations; Fixed/-ack-nodes waits for a named set (zero -acks means all). ReplicationTargets restricts destinations but must cover a majority and satisfy confirmations. ReplicaSources permits leader-authorized follower catchup. Heartbeat/election/rank-delay tune scheduling; durable log term/index determine freshness. No ACK setting weakens quorum safety.
 
 Read/Query require the current primary and a quorum barrier. Reuse request IDs for unknown writes. Voters are fixed; changing peers or deleting state cannot safely reconfigure a group. Online voter changes and automatic conversion of legacy nonempty WALs are not supported.

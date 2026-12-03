@@ -115,6 +115,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var value counter.Result
+	if err = json.Unmarshal(result.Data, &value); err != nil || value.Value != 42 {
+		return fmt.Errorf("handoff/idempotency lost value: %s %v", result.Data, err)
+	}
 	fmt.Printf("primary=%s value=%s\n", target, result.Data)
 	for _, id := range ids {
 		s := nodes[id].Status()

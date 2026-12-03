@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +23,7 @@ import (
 	"time"
 
 	"github.com/koleter/rivulet"
+	"github.com/koleter/rivulet/examples/internal/demoutil"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/kv"
 	"github.com/koleter/rivulet/replication/tcptransport"
@@ -84,6 +84,13 @@ func serve(ctx context.Context, o Options) error {
 			return err
 		}
 	}
+	// Reserve this process's listening port before election goroutines create
+	// outbound connections, which may otherwise consume an ephemeral listen port.
+	listener, err := net.Listen("tcp", o.Address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	var clients []*tcptransport.Client
 	defer func() {
 		for _, client := range clients {
@@ -148,7 +155,7 @@ func serve(ctx context.Context, o Options) error {
 		}
 		groups[group] = n
 	}
-	server, err := tcptransport.Start(tcptransport.ServerOptions{Address: o.Address, Groups: groups, TLSConfig: o.TLSConfig})
+	server, err := tcptransport.Start(tcptransport.ServerOptions{Listener: listener, Groups: groups, TLSConfig: o.TLSConfig})
 	if err != nil {
 		return err
 	}
@@ -331,41 +338,7 @@ func splitList(s string) []string {
 // mutual authentication by default; clients may omit their identity for a
 // server configured with -tls-client-auth=false.
 func loadTLS(caFile, certFile, keyFile, serverName string, serving, mutual bool) (*tls.Config, error) {
-	if caFile == "" {
-		if certFile != "" || keyFile != "" || serverName != "" {
-			return nil, fmt.Errorf("tls-ca is required with TLS options")
-		}
-		return nil, nil
-	}
-	pem, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, err
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("tls-ca contains no valid CA certificates")
-	}
-	config := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName}
-	if (certFile == "") != (keyFile == "") {
-		return nil, fmt.Errorf("tls-cert and tls-key must be provided together")
-	}
-	if certFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return nil, err
-		}
-		config.Certificates = []tls.Certificate{cert}
-	}
-	if serving {
-		if len(config.Certificates) == 0 {
-			return nil, fmt.Errorf("TLS server requires tls-cert and tls-key")
-		}
-		if mutual {
-			config.ClientAuth = tls.RequireAndVerifyClientCert
-			config.ClientCAs = roots
-		}
-	}
-	return config, nil
+	return demoutil.LoadTLS(caFile, certFile, keyFile, serverName, serving, mutual)
 }
 func main() {
 	if err := run(); err != nil {

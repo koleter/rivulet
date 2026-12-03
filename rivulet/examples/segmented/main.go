@@ -119,6 +119,14 @@ func runCycle(ctx context.Context, dir string, cycle int) error {
 	if err != nil {
 		return err
 	}
+	var value counter.Result
+	if err = json.Unmarshal(result.Data, &value); err != nil || value.Value != 32 {
+		return fmt.Errorf("restart lost value: %s %v", result.Data, err)
+	}
+	stats := p.Resources()
+	if !stats.Indexed || stats.CachedEntries > 4 || stats.CachedBytes > 2048 || stats.RetainedEntries > 64 {
+		return fmt.Errorf("resource bounds violated: %+v", stats)
+	}
 	fmt.Printf("cycle=%d primary=%s value=%s resources=%+v\n", cycle, p.Status().ID, result.Data, p.Resources())
 	return nil
 }

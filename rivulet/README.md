@@ -68,9 +68,15 @@ GOWORK=off go test -race ./...
 GOWORK=off go vet ./...
 GOWORK=off go run ./examples/workers
 GOWORK=off go run ./examples/counter
+GOWORK=off go run ./examples/segmented
+GOWORK=off go run ./examples/policies
+GOWORK=off go run ./examples/recovery
+GOWORK=off go run ./examples/controllers
 ```
 
 workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多进程 KV 示例](examples/kv/README.md)，每个进程承载多个主从交错的分片，集成测试验证自动故障接替、TCP/mTLS、重启恢复及幂等结果，无需数据库框架。
+
+[Demo 功能覆盖表](examples/README.md) 列出各功能的可运行入口；`sh examples/check.sh` 一键执行全部示例场景与模块检查。[独立 manager 示例](examples/manager/README.md) 连接 KV 进程，采集、持久化并发布全局拓扑，跟踪自动选主及受控切换。controllers 使用业务适配器演示通用恢复和放置流程，不绕过运行复制组的投票协议。
 
 其他项目可以通过上述 `go get` 命令引用模块；本地联调时可使用 `replace github.com/koleter/rivulet => /path/to/rivulet`。
 
