@@ -116,7 +116,7 @@ func TestRecoveryBudgetPreservesLog(t *testing.T) {
 	_ = n.Close()
 	for _, budget := range []r.RecoveryBudget{{MaxEntries: 3}, {MaxBytes: 1}, {Timeout: time.Nanosecond}} {
 		store := segmented(t, path)
-		if _, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New, Recovery: budget}); !errors.Is(err, r.ErrRecoveryBudget) {
+		if _, err := r.OpenStorageForTest(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New, Recovery: budget}); !errors.Is(err, r.ErrRecoveryBudget) {
 			t.Fatal("ignored recovery budget", budget)
 		}
 		_ = store.Close()
@@ -189,7 +189,7 @@ func TestSegmentedUnpublishedTailAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = segmented(t, path)
-	if _, err = r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
+	if _, err = r.OpenStorageForTest(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
 		t.Fatal("data corruption not rejected", err)
 	}
 	_ = store.Close()
@@ -260,7 +260,7 @@ func TestSegmentedCrashHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := blockCommitLog{store.(r.IndexedLogStore)}
-	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
+	n, err := r.OpenStorageForTest(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestSegmentedRejectsManifestAndIndexCorruption(t *testing.T) {
 				}
 				store := segmented(t, path)
 				defer store.Close()
-				if _, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
+				if _, err := r.OpenStorageForTest(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: store, NewStateMachine: counter.New}); !errors.Is(err, r.ErrCorruptLog) {
 					t.Fatal("corrupt index accepted", err)
 				}
 			}

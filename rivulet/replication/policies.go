@@ -3,6 +3,7 @@ package replication
 import (
 	"context"
 	"fmt"
+	"github.com/koleter/rivulet"
 	"time"
 )
 
@@ -16,6 +17,48 @@ type AckPolicy interface {
 
 // Count requires acknowledgements from at least N followers.
 type Count int
+
+// Quorum counts a strict majority of the frozen voting membership, including
+// the locally persisted primary once. All running groups already enforce quorum
+// commitment; this policy selects the default return confirmations.
+type Quorum struct{}
+
+func (Quorum) Name() string            { return "quorum" }
+func (Quorum) Validate([]string) error { return nil }
+func (Quorum) Satisfied(ids []string, a map[string]Receipt, c Condition, l uint64) bool {
+	return Count((len(ids)+1)/2).Satisfied(ids, a, c, l)
+}
+
+// Fixed waits for any Required nodes from an explicit set. Zero requires all
+// Nodes. It controls confirmation only; use ReplicationTargets to restrict sends.
+type Fixed struct {
+	Nodes    []string
+	Required int
+}
+
+func (p Fixed) required() int {
+	if p.Required == 0 {
+		return len(p.Nodes)
+	}
+	return p.Required
+}
+func (p Fixed) Name() string { return fmt.Sprintf("fixed:%v:%d", p.Nodes, p.required()) }
+func (p Fixed) Validate(ids []string) error {
+	if len(p.Nodes) == 0 || p.required() < 1 || p.required() > len(p.Nodes) {
+		return fmt.Errorf("invalid fixed ACK requirement")
+	}
+	seen := map[string]bool{}
+	for _, id := range p.Nodes {
+		if !rivulet.Contains(ids, id) || seen[id] {
+			return fmt.Errorf("invalid fixed ACK node %q", id)
+		}
+		seen[id] = true
+	}
+	return nil
+}
+func (p Fixed) Satisfied(_ []string, a map[string]Receipt, c Condition, l uint64) bool {
+	return Count(p.required()).Satisfied(p.Nodes, a, c, l)
+}
 
 // Name identifies the policy.
 func (n Count) Name() string { return fmt.Sprintf("count:%d", n) }

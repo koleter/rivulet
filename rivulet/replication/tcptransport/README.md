@@ -63,4 +63,12 @@ Close 会中断活动请求并释放连接。服务端 Close 停止接入、取�
 
 SyncCheckpoint 使用原始分块流接入空副本引导；OpenRecoveryArchive/InstallRecoveryArchive 以相同方式下载和安装恢复归档。每块最大 64 KiB，声明长度与终止边界均校验；归档的摘要、epoch 和恢复权限仍由复制核心验证。完整消费下载流后复用连接，提前关闭则丢弃连接；调用者必须关闭 Reader。流式传输绕过单条 JSON 帧限制，但仍受 MaxStreamBytes、TransferOptions 和截止时间约束。
 
-恢复 RPC 必须通过服务端 `AllowRejoin: true` 显式开启。安装归档不自动激活节点，隔离状态和 ActivateRejoin 的提交证据约束保持有效。角色切换、维护释放等管理操作继续使用 Go API/应用控制后端，不新增远程管理写入权限。
+恢复 RPC 必须通过服务端 `AllowRejoin: true` 显式开启。安装归档不自动激活节点，隔离状态和 ActivateRejoin 的提交证据约束保持有效。计划内切换通过 Node/Client.TransferLeadership 及 transfer-leadership RPC 请求，内部 election-transfer 验证已提交意图；原始恢复管理接口不能替代主权协议。
+
+## 共识 RPC 与主节点发现
+
+所有运行组节点开放 election-probe/vote/append/fetch/snapshot 及快照原始上传流，处理组内投票和日志同步。普通 replicate/install/checkpoint-stream 不能绕过共识任期检查。节点间 Client 仍只配置一个 URL，集群 RPC 应使用可信节点证书和应用身份授权。
+
+业务客户端可用 `ClientOptions{URLs: seeds, Group: group, DiscoverLeader: true}` 在请求前查询种子节点状态，选择任期最高的可用主节点。发现不构成写权限，服务端仍检查多数派。写请求发送一次，网络错误/InDoubt 不重放。运行组的 Read/Query 仅允许主节点执行强一致读。
+
+人工或外部控制器调用当前主的 `client.TransferLeadership(ctx, "n2")`。业务客户端启用主节点发现时会先定位当前主；切换回复丢失返回未知结果，查询状态后处理，不直接强制改角色。

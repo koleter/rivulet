@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/koleter/rivulet"
+	"log/slog"
 	"time"
 )
 
@@ -194,8 +195,11 @@ func (n *Node) restore() error {
 		}
 	}
 	if loaded {
-		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (n.options.Configuration == nil && ((n.options.Role != rivulet.Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == rivulet.Recovering && n.image.Epoch > n.options.Epoch))) {
+		if n.image.ID != n.options.ID || n.image.Group != n.options.Group || (!n.managed && n.options.Configuration == nil && ((n.options.Role != rivulet.Recovering && n.options.SwitchRecovery == nil && (n.image.Epoch != n.options.Epoch || n.image.Role != n.options.Role)) || (n.options.Role == rivulet.Recovering && n.image.Epoch > n.options.Epoch))) {
 			return fmt.Errorf("stored identity/epoch/role mismatch")
+		}
+		if err := n.restoreElectionConfiguration(); err != nil {
+			return err
 		}
 		var m StateMachine
 		var err error
@@ -254,6 +258,7 @@ func (n *Node) persist() (err error) {
 	defer func() {
 		if err != nil {
 			n.failed = err
+			n.log(slog.LevelError, "replication.persistence_failed", "epoch", n.image.Epoch, "committed", n.image.Commit, "error", err)
 		}
 	}()
 	if log := n.options.LogStore; log != nil {
@@ -344,6 +349,9 @@ func (n *Node) install(ctx context.Context, b []byte) error { return n.installIm
 // installImage validates and atomically installs a snapshot image; a rejoining
 // target keeps its quarantined recovery role.
 func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error {
+	if n.election != nil {
+		return E(Invalid, "consensus snapshots require the consensus endpoint")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -417,6 +425,9 @@ func (n *Node) installImage(ctx context.Context, b []byte, rejoining bool) error
 // atomically saves application recovery state and removes only committed logs.
 // It ignores timeout degradation. An offline replica blocks collection.
 func (n *Node) Checkpoint(ctx context.Context) error {
+	if n.election != nil {
+		return n.quorumCheckpoint(ctx)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := ctx.Err(); err != nil {

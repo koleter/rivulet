@@ -1,36 +1,20 @@
-// Command segmented demonstrates a durable primary/follower pair using the
-// segmented log store.
-//
-// Both nodes open OpenSegmentedLog file-backed logs (4 KiB segments) with a
-// bounded node cache, checkpoint threshold, log retention cap and a recovery
-// budget. The primary executes 32 counter commands while both nodes run
-// Maintain after each write, so checkpoints advance and committed log
-// segments are reclaimed under the retention limit. The primary uses the All
-// ACK policy on the Durable condition.
-//
-// Both nodes are then closed and reopened from the same directory: the log,
-// checkpoint and state machine recover from disk, and the counter value is
-// still readable after the restart. The printed resource counters contrast
-// memory usage before and after recovery.
-//
-// Run from the module root:
-//
-//	GOWORK=off go run ./examples/segmented
-//
-// This example uses a temporary directory and reopens both nodes before
-// deleting it on exit.
+// Command segmented demonstrates bounded segmented logs, automatic group
+// elections, checkpoint collection and a full durable group restart.
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/koleter/rivulet"
 	r "github.com/koleter/rivulet/replication"
 	"github.com/koleter/rivulet/replication/example/counter"
+	"github.com/koleter/rivulet/replication/tcptransport"
 )
 
 func main() {
@@ -39,89 +23,102 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// run creates the durable node pair in a temporary directory, writes 32
-// commands, restarts both nodes, and reads the recovered value.
 func run() error {
-	dir, err := os.MkdirTemp("", "dbplan-segmented-")
+	dir, err := os.MkdirTemp("", "rivulet-segmented-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	// open builds one node from its file-backed segmented log; the follower
-	// argument, when set, wires this node as primary streaming to it.
-	open := func(id string, role rivulet.Role, follower *r.Node) (*r.Node, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for cycle := 0; cycle < 2; cycle++ {
+		if err = runCycle(ctx, dir, cycle); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func runCycle(ctx context.Context, dir string, cycle int) error {
+	ids := []string{"p", "f"}
+	nodes := map[string]*r.Node{}
+	clients := map[string]*tcptransport.Client{}
+	listeners := map[string]net.Listener{}
+	servers := []*tcptransport.Server{}
+	defer func() {
+		for _, s := range servers {
+			_ = s.Close(context.Background())
+		}
+		for _, n := range nodes {
+			_ = n.Close()
+		}
+		for _, c := range clients {
+			_ = c.Close()
+		}
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}()
+	for _, id := range ids {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		listeners[id] = l
+		clients[id] = tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{"tcp://" + l.Addr().String()}, Group: "counter"})
+	}
+	for i, id := range ids {
 		log, err := r.OpenSegmentedLog(r.SegmentedLogOptions{Path: filepath.Join(dir, id), SegmentBytes: 4096})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		o := r.Options{ID: id, Group: "counter", Epoch: 1, Role: role, LogStore: log, NewStateMachine: counter.New, CacheEntries: 4, CacheBytes: 2048, CheckpointEntries: 8, MaxLogEntries: 64, Recovery: r.RecoveryBudget{MaxEntries: 64, MaxBytes: 1 << 20}}
-		if follower != nil {
-			o.Members = []string{"f"}
-			o.Downstream = []r.Peer{follower}
-			o.AckPolicy = r.All{}
-			o.AckCondition = r.Durable{}
+		other := "p"
+		if id == "p" {
+			other = "f"
 		}
-		n, err := r.New(o)
+		n, err := r.New(r.Options{ID: id, Group: "counter", LogStore: log, NewStateMachine: counter.New, Voters: ids, Peers: map[string]r.ConsensusPeer{other: clients[other]}, CacheEntries: 4, CacheBytes: 2048, CheckpointEntries: 8, MaxLogEntries: 64, Recovery: r.RecoveryBudget{MaxEntries: 64, MaxBytes: 1 << 20}, Election: r.ElectionOptions{Priority: i}})
 		if err != nil {
 			_ = log.Close()
+			return err
 		}
-		return n, err
-	}
-
-	f, err := open("f", rivulet.Follower, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if f != nil {
-			_ = f.Close()
-		}
-	}()
-	p, err := open("p", rivulet.Primary, f)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if p != nil {
-			_ = p.Close()
-		}
-	}()
-	ctx := context.Background()
-	for i := 0; i < 32; i++ {
-		data, err := json.Marshal(counter.Command{ID: fmt.Sprint(i), Delta: 1})
+		nodes[id] = n
+		server, err := tcptransport.Start(tcptransport.ServerOptions{Listener: listeners[id], Groups: map[string]*r.Node{"counter": n}})
 		if err != nil {
 			return err
 		}
-		if _, err = p.Execute(ctx, data); err != nil {
-			return err
+		servers = append(servers, server)
+	}
+	var p *r.Node
+	for p == nil {
+		for _, id := range ids {
+			if nodes[id].Status().Role == rivulet.Primary {
+				p = nodes[id]
+			}
 		}
-		if err = p.Maintain(ctx); err != nil {
-			return err
+		if p == nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
-		if err = f.Maintain(ctx); err != nil {
-			return err
+	}
+	if cycle == 0 {
+		for i := 0; i < 32; i++ {
+			data, _ := json.Marshal(counter.Command{ID: fmt.Sprint(i), Delta: 1})
+			if _, err := p.Execute(ctx, data); err != nil {
+				return err
+			}
+			for _, n := range nodes {
+				if err := n.Maintain(ctx); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	fmt.Printf("before restart: committed=%d checkpoint=%d resources=%+v\n", p.Status().Committed, p.Status().Checkpoint, p.Resources())
-	if err = p.Close(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	f, err = open("f", rivulet.Follower, nil)
-	if err != nil {
-		return err
-	}
-	p, err = open("p", rivulet.Primary, f)
-	if err != nil {
-		return err
 	}
 	result, err := p.Query(ctx, []byte("value"))
 	if err != nil {
 		return err
 	}
-	fmt.Printf("after restart: value=%s resources=%+v\n", result.Data, p.Resources())
+	fmt.Printf("cycle=%d primary=%s value=%s resources=%+v\n", cycle, p.Status().ID, result.Data, p.Resources())
 	return nil
 }

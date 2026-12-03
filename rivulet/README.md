@@ -2,7 +2,7 @@
 
 [中文](README.md) | [English](README.en.md)
 
-Rivulet是一个独立 Go 模块，提供成员维护、受控切换和可选的主从复制。仅依赖标准库，不依赖数据库框架或存储库。所有选项通过 Options 或接口传入，不读取业务配置文件。
+Rivulet是一个独立 Go 模块，提供成员维护、自动故障选主、受控主权转移和主从复制。仅依赖标准库，不依赖数据库框架或存储库。所有选项通过 Options 或接口传入，不读取业务配置文件。
 
 ## Go 版本
 
@@ -29,25 +29,25 @@ go get github.com/koleter/rivulet@latest
 | github.com/koleter/rivulet/replication/tcptransport | 可选复制 TCP 传输，支持 TLS/mTLS 与快照流 |
 | github.com/koleter/rivulet/topologytcp | 只读拓扑 TCP 服务与客户端，支持 TLS/mTLS |
 
-成员维护与复制共用一个模块、版本和发布周期，仍按不同 Go 包组织。只使用根包不会启动复制。复制 Node 直接满足 rivulet.Target，Role、Status、StateStore 与根包统一。
+成员维护与复制共用一个模块、版本和发布周期，仍按不同 Go 包组织。只使用根包不会启动复制。复制 Node 使用统一的 Role、Status、StateStore；运行组的角色必须通过投票和主权转移协议变更。
 
 ## 成员维护与切换
 
 NewMembership 提供 Register、Heartbeat、Drain、Leave、Expire 和 List。Session/Generation 拒绝旧注册流量；排空状态不被心跳清除；超时只标记 Suspect，不自动授予新主权。
 
-ManualFenced、Planned、AutomaticFenced 分别提供人工、计划内、自动受控切换。自动检测仍要求真正的旧主隔离、提交证据和唯一控制权。MemoryAuthority / DurableAuthority 均要求单活；持久 epoch 不是多活仲裁协议。Target 可以是复制 Node 或业务自己的服务。
+ManualFenced、Planned、AutomaticFenced 分别提供人工、计划内、自动受控切换。自动检测仍要求真正的旧主隔离、提交证据和唯一控制权。MemoryAuthority / DurableAuthority 均要求单活；持久 epoch 不是多活仲裁协议。这些低层控制器可用于业务自定义 Target；复制 Node 的计划切换使用 TransferLeadership，不能直接赋予角色。
 
 成员注册表和 authority 由单一所有者维护。Fencer 必须实际阻止旧业务写入，仅修改路由或心跳状态不够。
 
 ## 可选复制与共享存储
 
-复制子包接收业务字节和 StateMachine，不解释数据库命令。提供直接/级联拓扑、Count/All/Priority 确认、Received/Durable/Applied 条件，以及等待、返回未知和显式降级。新增 LogStore 的内存/文件实现，逐条追加日志，按接收端位置增量补齐。
+复制子包接收业务字节和 StateMachine，不解释数据库命令。运行组默认多数派持久化，可配置 Count/All/Fixed 额外确认和固定目的节点，支持从其他副本补日志。超时返回未知结果或按策略继续等待，不自动降低安全下限。LogStore 提供内存、文件和分段原语；投票成员使用持久化增量日志。
 
 MemoryStore / FileStore 在根包实现，复制子包保留便捷别名。每个组件需要独立 Store 实例、槽位和 Path，避免相互覆盖。文件实现使用校验和、fsync、原子 rename 与目录 fsync，不负责跨进程锁。
 
-Checkpoint 在所有配置副本确认应用后保存完整恢复状态并回收提交日志；离线副本阻止回收。空副本可通过快照引导，非空副本的提交前缀无法证明时拒绝覆盖。
+Checkpoint 保存已提交恢复状态并回收日志，离线成员随后通过校验快照追赶；迟到的快照保留匹配的日志尾部，不覆盖已提交分歧。
 
-复制详情见 [replication/README.md](replication/README.md)。当前保留非 Raft 主从实现；本次合并不引入 Raft。
+复制详情见 [replication/README.md](replication/README.md)。New 默认启动组内故障检测和多数派竞选，没有启停模式配置；ElectionOptions 仅调整超时和排名。人工或外部控制器通过 Node/Client.TransferLeadership 指定切换目标和时机，与自动故障选主共用主权检查。Voters/Peers 配置固定投票成员；Options.Logger 提供结构化日志。
 
 ## 拓扑元数据与重新加入
 
@@ -70,7 +70,7 @@ GOWORK=off go run ./examples/workers
 GOWORK=off go run ./examples/counter
 ```
 
-workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多进程 KV 示例](examples/kv/README.md)，每个进程承载多个主从交错的分片。集成测试直接使用根包控制器提升复制 Node 后继续写入，无需数据库框架。
+workers 演示成员维护，counter 演示真实 TCP 一主两从。另有[多进程 KV 示例](examples/kv/README.md)，每个进程承载多个主从交错的分片，集成测试验证自动故障接替、TCP/mTLS、重启恢复及幂等结果，无需数据库框架。
 
 其他项目可以通过上述 `go get` 命令引用模块；本地联调时可使用 `replace github.com/koleter/rivulet => /path/to/rivulet`。
 
@@ -93,3 +93,7 @@ TCP 传输采用 `RVT1` 版本标识和长度帧，RPC 元数据及普通消息�
 当前提供增量日志、保守检查点回收及故障恢复。新增 OpenSegmentedLog、IndexedLogStore、节点有限缓存、恢复预算、日志保留上限和 Maintain 阈值回收；旧 OpenFileLog/内存日志仍保留全量后缀参考路径。新增可选 StreamMachine/StreamLogStore/CheckpointPeer 协议，分段日志支持原始流式检查点，应用可通过这些接口接入自己的存储和传输。现支持有校验的恢复归档流及单传输限速；自动多写者控制面和生产 SLA 尚未提供。详见[资源控制接口](replication/resources.go)。
 
 集群拓扑由配置或本地状态保存，不依赖外部数据库；`PlacementController` / `PlanBalance` 提供可恢复整组成员变更和有界均衡，数据复制通过 backend 接口适配。独立库仍仅依赖标准库。详见[放置变更](placement.go)和[均衡规划](balance.go)。
+
+## 组配置升级
+
+竞选不再需要启用参数，KV 命令移除了竞选开关。Options.Election 使用值类型，仅保存超时/优先级参数；成员与地址统一放到 Options.Voters/Peers，目的节点使用 ReplicationTargets。旧的 Members/Downstream/Promotion 低层配置不能用于新建运行组。人工切换调用 TransferLeadership，经过追平和投票，不直接调用 ChangeRole。现有共识 WAL 的成员摘要保持兼容，不要删除持久状态。

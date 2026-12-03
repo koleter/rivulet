@@ -1,82 +1,59 @@
-# 多进程 KV 复制示例
+# 多进程 KV：自动故障选主与受控切换
 
 [中文](README.md) | [English](README.en.md)
 
-这是 rivulet 内的验收示例，不是独立数据库项目。不依赖 db-framework；每个进程可以承载多个分片，各分片主从交错部署。业务将命令行参数组装为 Options，库不读取业务配置文件。
+每个进程承载所有配置分片。所有复制组默认自动检测主故障并选主，没有竞选开关；`-primaries` 仅作为同日志时的初始竞选偏好。运行组使用持久化 WAL，`-dir` 默认为 `data/<node>`，每个进程必须独占自己的目录。
 
-## 启动三个进程
+## 启动三个节点
 
-在 rivulet 目录构建：
-
-```sh
-go build -o /tmp/dbplan-kv ./examples/kv
-```
-
-分别在三个终端运行以下命令，按表格替换 node、listen 和 dir：
-
-| 进程 | node | listen | dir | 主分片 |
-| --- | --- | --- | --- | --- |
-| 1 | n1 | 127.0.0.1:7101 | /tmp/dbplan-kv-data/n1 | a |
-| 2 | n2 | 127.0.0.1:7102 | /tmp/dbplan-kv-data/n2 | b |
-| 3 | n3 | 127.0.0.1:7103 | /tmp/dbplan-kv-data/n3 | c |
+三个终端分别设置相同 PEERS，然后运行对应命令：
 
 ```sh
-/tmp/dbplan-kv -node n1 -listen 127.0.0.1:7101 \
-  -dir /tmp/dbplan-kv-data/n1 \
-  -peers 'n1=tcp://127.0.0.1:7101,n2=tcp://127.0.0.1:7102,n3=tcp://127.0.0.1:7103' \
-  -primaries 'a=n1,b=n2,c=n3' -acks 1
+PEERS='n1=tcp://127.0.0.1:7101,n2=tcp://127.0.0.1:7102,n3=tcp://127.0.0.1:7103'
+# 终端 1
+go run ./examples/kv -node n1 -listen 127.0.0.1:7101 -dir /tmp/rivulet/n1 -peers "$PEERS" -primaries a=n1,b=n2,c=n3 -log-level debug
+# 终端 2
+go run ./examples/kv -node n2 -listen 127.0.0.1:7102 -dir /tmp/rivulet/n2 -peers "$PEERS" -primaries a=n1,b=n2,c=n3 -log-level debug
+# 终端 3
+go run ./examples/kv -node n3 -listen 127.0.0.1:7103 -dir /tmp/rivulet/n3 -peers "$PEERS" -primaries a=n1,b=n2,c=n3 -log-level debug
 ```
 
-每个进程都承载 a/b/c；每个分片一主两从。文件模式要求一个从节点的 Durable 确认。省略 dir 选择非持久化内存，条件为 Applied；acks 仍由业务指定。一主一从可只列出 n1/n2，并配置 a=n1,b=n2。单节点演示使用 acks=0。
+stdout 的就绪消息表示服务已监听；等待初始选举后再提交写入。可以使用单节点演示，但单节点没有副本容错；两投票成员组需要双方在线，推荐三个及以上成员验证故障切换。
 
-## 访问、检查点与恢复
+## 访问与人工切换
 
 ```sh
-/tmp/dbplan-kv -action put -group a -request order-1 -key hello -value world
-/tmp/dbplan-kv -action get -group a -key hello
-/tmp/dbplan-kv -action result -group a -request order-1
-/tmp/dbplan-kv -action status -group a
-/tmp/dbplan-kv -action flush -group a
-/tmp/dbplan-kv -action checkpoint -group a
+URLS='tcp://127.0.0.1:7101,tcp://127.0.0.1:7102,tcp://127.0.0.1:7103'
+go run ./examples/kv -action put -urls "$URLS" -group a -request req-1 -key hello -value world
+go run ./examples/kv -action get -urls "$URLS" -group a -key hello
+# 在选定时机把 a 组主权转交 n2；外部控制器可以调用同一 TCP API
+go run ./examples/kv -action transfer -urls "$URLS" -group a -target n2
+go run ./examples/kv -action status -urls "$URLS" -group a
 ```
 
-默认客户端地址为 tcp://127.0.0.1:7101。访问 b/c 的主节点时指定 url 为 7102/7103 的地址。从节点读取可指定 min-lsn。put/delete 必须携带 request；重复同一命令返回原结果，复用 ID 发送不同命令报错。
+客户端先只读发现当前主，再发送一次操作。停止当前主进程后，剩余多数派自动选主；旧主用原身份和目录重启后自动以从节点追赶。人工 transfer 会先提交切换意图、追平目标，再经多数派投票接任，不改变自动故障检测行为。失败或回复丢失后查询状态，不要假设切换未发生。
 
-超时后使用原 request 查询或重试。Known=false 只表示当前不可见，不代表以后不会提交。不要生成新 ID 重复执行未知操作。
+put/delete/result 需要原 request ID。写入超时可能已经提交，查询或重试应复用该 ID。Read/Query 只允许当前主通过多数派屏障执行；`-urls` 支持多个种子地址，单独指定从节点地址无法发现主节点，请提供完整种子列表。
 
-记录进程启动时输出的节点信息。可以停止或强杀副本，然后用相同命令、目录和身份重启；后续写入或 flush 会补齐日志。checkpoint 要求所有配置副本在线并应用提交位置，离线副本会阻止回收。
+## 复制确认和参数
 
-此示例没有自动选主。停止主进程会使该分片停止接受主写；再次启动可恢复。受控切换通过 cluster 控制器的测试验证，业务接入时仍需真正的 fencing 和提交证据。数据目录、角色和 epoch 的变更不能用来绕过旧主隔离。
+- `-ack-mode quorum` 默认多数派持久化。
+- `-ack-mode count -acks N` 额外等待 N 个从节点；`all` 等全部成员。
+- `-ack-mode fixed -ack-nodes n2,n3 -acks 0` 等固定集合全部节点；正数 -acks 等集合内指定数量。候选主自身若在集合内，计入其本地持久化一次。
+- `-replication-targets` 限制实际日志目的节点，必须覆盖投票多数派并满足 ACK 条件；控制消息仍发给全部成员。
+- `-replica-sources=true` 默认允许从其他从节点补日志，按当前主提供的摘要校验，失败回退主节点。
+- `-heartbeat`、`-election-timeout`、`-rank-delay` 调整故障检测和竞选延迟。日志的新旧按最后持久化日志任期和位置判断。
 
-## TLS 与双向认证
+任何确认策略都不能降低组内多数派安全下限。网络少数派无法确认写入或提供强一致主读。投票成员集合固定，不能通过改 peers/删除目录修改原组，暂不支持在线增删投票成员。旧版非空且没有共识配置的 WAL 需要显式迁移。
 
-服务端和节点间复制共用 TCP 传输。准备可信 CA 文件 `ca.crt`，为每个节点签发独立证书及私钥，证书 SAN 必须包含连接使用的主机名/IP，且支持 serverAuth/clientAuth；外部客户端使用具有 clientAuth 用途的证书。以下文件名表示你准备的文件，不是仓库内置密钥。
+## TLS 和日志
 
-单节点 mTLS 演示（不带 dir 时使用内存）：
+所有 peers/url 改为 `tls://`，各节点提供 `-tls-ca/-tls-cert/-tls-key`，默认双向认证；服务端证书须有匹配地址的 SAN。外部客户端使用受信任身份，同一服务可通过 VerifyConnection 等方式进一步限制访问。`-tls-server-name` 可指定预期名称，不关闭证书校验。
+
+日志以 JSON 写到 stderr，stdout 保留就绪信息和客户端结果。Info 记录启停、投票、升降主、同步源、快照和 leadership.transfer_*；Debug 记录批次、LSN、提交与 ACK；Warn/Error 记录失败、超时和磁盘异常。不输出业务键值或命令正文。
 
 ```sh
-/tmp/dbplan-kv -node n1 -listen 127.0.0.1:7101 \
-  -tls-ca ca.crt -tls-cert n1.crt -tls-key n1.key
+go test -race ./examples/kv
 ```
 
-另一个终端使用客户端证书访问：
-
-```sh
-/tmp/dbplan-kv -action put -group a -request order-1 -key hello -value world \
-  -url tls://127.0.0.1:7101 \
-  -tls-ca ca.crt -tls-cert client.crt -tls-key client.key
-```
-
-三个节点的部署中，把前面的 peers 全部改为 `tls://`，每个进程附加自己的 `-tls-ca/-tls-cert/-tls-key`。指定 tls-ca 后，省略 peers/url 时自动选择本地 `tls://127.0.0.1:7101`；显式提供的明文地址会被拒绝。默认要求双向认证；仅需验证服务端时，可给服务端增加 `-tls-client-auth=false`，此时外部客户端仅提供 tls-ca 即可。tls-server-name 可指定预期服务端 DNS 名称，默认使用地址中的主机名；它不关闭证书验证。
-
-普通请求使用连接池和 3 秒传输超时。网络错误不会自动重发写命令，仍应使用原 request 查询结果或重试。原 HTTP 接口已移除，节点地址须使用 tcp:// 或 tls://。
-
-## 自动验收
-
-```sh
-go test -race ./examples/kv ./replication/...
-```
-
-测试启动三个独立操作系统进程，验证多分片交错部署、离线副本期间写入、恢复追赶、全部进程强杀重启、幂等结果恢复，以及从节点拒绝自行提升。
-
-`go test ./examples/kv -run 'TestKVProcessesTCPAndMTLS|TestLoadTLSValidation'` 独立验证 TCP/mTLS 三进程复制和证书参数，不依赖文件持久化。当前 Windows 上既有的目录 fsync 会返回 Access is denied，持久化验收需要支持目录 fsync 的运行环境；竞争检测还需要可用的 C 编译器。
+集成测试覆盖多分片、TCP/mTLS、整组重启、幂等结果、主故障自动接替和旧主恢复。

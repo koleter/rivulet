@@ -43,6 +43,12 @@ func ValidateLogHead(h LogHead) error {
 // checkpoint's inline state checksum is verified.
 func validateLogHead(h LogHead, checksum bool) error {
 	m, c := h.Metadata, h.Checkpoint
+	if (m.TransferIndex == 0 && (m.TransferTarget != "" || m.TransferDigest != "" || m.TransferEpoch != 0)) || (m.TransferIndex > 0 && (m.TransferIndex > m.Commit || m.TransferEpoch == 0 || m.TransferEpoch > m.Epoch || m.TransferTarget == "" || len(m.TransferDigest) != 64 || m.ConsensusConfig == "")) {
+		return fmt.Errorf("%w: invalid leadership transfer proof", ErrCorruptLog)
+	}
+	if (m.ConsensusConfig == "" && m.VotedFor != "") || (m.ConsensusConfig != "" && ((m.Role != rivulet.Primary && m.Role != rivulet.Follower) || (m.Role == rivulet.Primary && m.VotedFor != m.ID) || m.PendingConfiguration != "" || m.RejoinID != "" || m.Maintenance.ID != "")) {
+		return fmt.Errorf("%w: invalid consensus metadata", ErrCorruptLog)
+	}
 	if err := validateMaintenance(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrCorruptLog, err)
 	}
@@ -87,7 +93,11 @@ func ValidateLogMetadata(h LogHead, m LogMetadata) error {
 	if err := validateLogHead(next, false); err != nil {
 		return err
 	}
-	if old.ID != "" && (old.ID != m.ID || old.Group != m.Group || m.Epoch < old.Epoch || m.Commit < old.Commit || (m.Role != old.Role && m.Epoch == old.Epoch && !recoveryRoleChange(old, m))) {
+	if old.ConsensusConfig != "" && (m.ConsensusConfig != old.ConsensusConfig || (m.Epoch == old.Epoch && old.VotedFor != "" && old.VotedFor != m.VotedFor)) {
+		return fmt.Errorf("consensus configuration or vote changed without a new epoch")
+	}
+	consensusRole := old.ConsensusConfig != "" && m.ConsensusConfig == old.ConsensusConfig && (m.Role == rivulet.Follower || (m.Role == rivulet.Primary && m.VotedFor == m.ID))
+	if old.ID != "" && (old.ID != m.ID || old.Group != m.Group || m.Epoch < old.Epoch || m.Commit < old.Commit || (m.Role != old.Role && m.Epoch == old.Epoch && !recoveryRoleChange(old, m) && !consensusRole)) {
 		return fmt.Errorf("nonmonotonic log metadata")
 	}
 	return nil

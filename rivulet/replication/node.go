@@ -1,5 +1,5 @@
-// Package replication implements fenced primary/replica log shipping. It has
-// no elections or consensus algorithm. Promotion requires external fencing.
+// Package replication implements primary/replica log shipping with automatic
+// fixed-membership elections and controlled leadership transfer.
 package replication
 
 import (
@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/koleter/rivulet"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -16,6 +17,8 @@ type Entry struct {
 	LSN, Epoch       uint64
 	Previous, Digest string
 	Data             []byte
+	TransferTarget   string `json:",omitempty"` // internal committed handoff intent
+	Noop             bool   `json:",omitempty"` // internal current-term commitment barrier
 }
 
 // Frame is one replication message: a probe, a full snapshot install, or a
@@ -41,30 +44,35 @@ type Peer interface {
 
 // Options configures one node and is frozen once New returns.
 type Options struct {
-	ID, Group         string
-	Epoch             uint64
-	Role              rivulet.Role
-	RejoinID          string // operation ID that quarantines a recovering replica
-	SwitchRecovery    *rivulet.SwitchTicket
-	LogStore          LogStore // preferred incremental backend; Store is a legacy/migration source
-	BatchEntries      int
-	BatchBytes        int
-	CacheEntries      int // zero selects 128; negative disables the entry cache
-	CacheBytes        int // zero selects 4 MiB; negative disables the entry cache
-	Recovery          RecoveryBudget
-	CheckpointEntries uint64 // zero disables threshold-based Maintain checkpoints
-	MaxLogEntries     uint64 // zero is unlimited; primary appends stop until checkpoint frees space
-	Store             StateStore
-	NewStateMachine   MachineFactory
-	MaxPayload        int
-	Members           []string // all follower IDs, including cascading descendants
-	Downstream        []Peer   // direct links only; leaf followers have none
-	AckPolicy         AckPolicy
-	AckCondition      Condition
-	Timeout           time.Duration
-	TimeoutPolicy     TimeoutPolicy
-	Promotion         *PrimaryOptions
-	Configuration     *rivulet.ConfigurationTicket
+	ID, Group          string
+	Epoch              uint64       // initial term; zero defaults to 1
+	Role               rivulet.Role // legacy bootstrap hint; never grants primary authority
+	RejoinID           string       // operation ID that quarantines a recovering replica
+	SwitchRecovery     *rivulet.SwitchTicket
+	LogStore           LogStore // preferred incremental backend; Store is a legacy/migration source
+	BatchEntries       int
+	BatchBytes         int
+	CacheEntries       int // zero selects 128; negative disables the entry cache
+	CacheBytes         int // zero selects 4 MiB; negative disables the entry cache
+	Recovery           RecoveryBudget
+	CheckpointEntries  uint64 // zero disables threshold-based Maintain checkpoints
+	MaxLogEntries      uint64 // zero is unlimited; primary appends stop until checkpoint frees space
+	Store              StateStore
+	NewStateMachine    MachineFactory
+	MaxPayload         int
+	Members            []string // all follower IDs, including cascading descendants
+	Downstream         []Peer   // direct links only; leaf followers have none
+	AckPolicy          AckPolicy
+	AckCondition       Condition
+	Timeout            time.Duration
+	TimeoutPolicy      TimeoutPolicy
+	Promotion          *PrimaryOptions
+	Configuration      *rivulet.ConfigurationTicket
+	Logger             *slog.Logger             // nil uses slog.Default; never logs command contents
+	Election           ElectionOptions          // election scheduling; zero values use defaults
+	ReplicationTargets []string                 // optional physical log destinations; never reduces voting quorum
+	Peers              map[string]ConsensusPeer // node ID -> trusted group transport
+	Voters             []string                 // fixed voting members, including this node; empty defaults to this node only
 }
 
 // PrimaryOptions are the replication settings installed on promotion.
@@ -109,11 +117,22 @@ type Node struct {
 	cacheOrder                 []uint64 // LRU order of cached entry LSNs
 	cacheBytes                 int
 	replayEntries, replayBytes uint64 // usage measured by the last replay
+	election                   *electionState
+	managed                    bool // storage primitives are opened before the runtime is attached
 }
 
-// New opens a node, restoring state from its log store (or legacy store) and
-// validating the configured role and policies.
+// New restores a durable group member and always starts failure detection and
+// elections. ElectionOptions only tunes scheduling; no role is assigned directly.
 func New(o Options) (*Node, error) {
+	if err := prepareElectionOptions(&o); err != nil {
+		return nil, err
+	}
+	return openReplica(o, true)
+}
+
+// openReplica initializes storage independently of its network runtime. The
+// public constructor always attaches the automatic election runtime.
+func openReplica(o Options, managed bool) (*Node, error) {
 	if o.ID == "" || o.Group == "" || o.Epoch == 0 || (o.Store == nil && o.LogStore == nil) || o.NewStateMachine == nil {
 		return nil, fmt.Errorf("id, group, epoch, log store (or legacy store) and state-machine factory required")
 	}
@@ -122,6 +141,14 @@ func New(o Options) (*Node, error) {
 	}
 	if o.Recovery.Timeout < 0 || (o.MaxLogEntries > 0 && o.CheckpointEntries > o.MaxLogEntries) {
 		return nil, fmt.Errorf("invalid recovery timeout or checkpoint threshold above log limit")
+	}
+	switch p := o.AckPolicy.(type) {
+	case Fixed:
+		p.Nodes = append([]string(nil), p.Nodes...)
+		o.AckPolicy = p
+	case Priority:
+		p.Candidates = append([]string(nil), p.Candidates...)
+		o.AckPolicy = p
 	}
 	if o.AckPolicy == nil {
 		o.AckPolicy = Count(0)
@@ -137,6 +164,22 @@ func New(o Options) (*Node, error) {
 	}
 	o.Members = append([]string(nil), o.Members...)
 	o.Downstream = append([]Peer(nil), o.Downstream...)
+	if !managed && len(o.ReplicationTargets) > 0 {
+		o.Downstream = nil
+		seenTargets := map[string]bool{}
+		for _, id := range o.ReplicationTargets {
+			if id == o.ID || !rivulet.Contains(o.Members, id) || seenTargets[id] || o.Peers[id] == nil {
+				return nil, fmt.Errorf("invalid replication target %q", id)
+			}
+			seenTargets[id] = true
+			peer, ok := o.Peers[id].(Peer)
+			if !ok {
+				return nil, fmt.Errorf("target %q does not support replication", id)
+			}
+			o.Downstream = append(o.Downstream, peer)
+		}
+		o.ReplicationTargets = append([]string(nil), o.ReplicationTargets...)
+	}
 	seen := map[string]bool{}
 	for _, id := range o.Members {
 		if id == "" || id == o.ID || seen[id] {
@@ -146,6 +189,15 @@ func New(o Options) (*Node, error) {
 	}
 	if err := o.AckPolicy.Validate(o.Members); err != nil {
 		return nil, err
+	}
+	if !managed && len(o.ReplicationTargets) > 0 {
+		receipts := map[string]Receipt{}
+		for _, id := range o.ReplicationTargets {
+			receipts[id] = Receipt{ID: id, Received: 1, Durable: 1, Committed: 1, Applied: 1}
+		}
+		if !o.AckPolicy.Satisfied(o.Members, receipts, o.AckCondition, 1) {
+			return nil, fmt.Errorf("replication targets cannot satisfy the configured ACK policy")
+		}
 	}
 	if o.TimeoutPolicy.Action() == FallbackAction {
 		if o.TimeoutPolicy.Fallback() == nil {
@@ -177,6 +229,7 @@ func New(o Options) (*Node, error) {
 	}
 	n := &Node{
 		options: o,
+		managed: managed,
 		machine: o.NewStateMachine(),
 		image: diskImage{
 			LogMetadata: LogMetadata{ID: o.ID, Group: o.Group, Epoch: o.Epoch, Role: o.Role, RejoinID: o.RejoinID},
@@ -207,6 +260,14 @@ func New(o Options) (*Node, error) {
 	if err := n.persist(); err != nil {
 		return nil, err
 	}
+	if managed {
+		if err := n.startElection(); err != nil {
+			return nil, err
+		}
+	}
+	n.mu.Lock()
+	n.log(slog.LevelInfo, "replication.node_started", "role", n.image.Role, "epoch", n.image.Epoch, "committed", n.image.Commit, "voters", n.options.Voters)
+	n.mu.Unlock()
 	return n, nil
 }
 
@@ -227,6 +288,9 @@ func (n *Node) storageAvailable() error {
 // available reports whether data-plane operations can proceed; quarantined or
 // configuration-pending replicas reject them.
 func (n *Node) available() error {
+	if n.election != nil && n.election.ctx.Err() != nil {
+		return E(Unavailable, "node is stopping")
+	}
 	if err := n.storageAvailable(); err != nil {
 		return err
 	}
@@ -256,6 +320,9 @@ func (n *Node) ExecuteAtEpoch(ctx context.Context, data []byte, epoch uint64) (R
 // execute appends, persists, and commits data; a nonzero epoch fences stale
 // coordinators.
 func (n *Node) execute(ctx context.Context, data []byte, epoch uint64) (Result, error) {
+	if n.election != nil {
+		return n.quorumExecute(ctx, data, epoch)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -311,6 +378,9 @@ func (n *Node) QueryAtEpoch(ctx context.Context, query []byte, epoch uint64) (Re
 // query runs a primary query after the configured barrier; a nonzero epoch
 // fences stale coordinators.
 func (n *Node) query(ctx context.Context, query []byte, epoch uint64) (Result, error) {
+	if n.election != nil {
+		return n.quorumQuery(ctx, query, epoch, 0)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -373,6 +443,7 @@ func (n *Node) commit(ctx context.Context) (Result, error) {
 		return result, err
 	}
 	result.Degraded = degraded || effective.Name() != n.options.AckPolicy.Name()
+	n.log(slog.LevelDebug, "replication.write_confirmed", "epoch", n.image.Epoch, "lsn", target, "policy", policy.Name(), "condition", n.options.AckCondition.Name(), "degraded", result.Degraded)
 	return result, nil
 }
 
@@ -398,6 +469,7 @@ func (n *Node) await(ctx context.Context, policy AckPolicy, condition Condition,
 			return policy, nil
 		}
 		if ctx.Err() != nil {
+			n.log(slog.LevelWarn, "replication.confirmation_cancelled", "epoch", n.image.Epoch, "lsn", target, "policy", policy.Name(), "error", ctx.Err())
 			return policy, E(InDoubt, "replication outcome unknown: %v", ctx.Err())
 		}
 		switch n.options.TimeoutPolicy.Action() {
@@ -415,6 +487,7 @@ func (n *Node) await(ctx context.Context, policy AckPolicy, condition Condition,
 			}
 			return policy, nil
 		default:
+			n.log(slog.LevelWarn, "replication.confirmation_timeout", "epoch", n.image.Epoch, "lsn", target, "policy", policy.Name(), "condition", condition.Name())
 			return policy, E(InDoubt, "required follower confirmation not received")
 		}
 	}
@@ -430,6 +503,9 @@ func (n *Node) shipOnce(ctx context.Context, p AckPolicy, c Condition, l uint64)
 // Flush ships committed records and pending intents, but never makes an
 // undecided local tail committed by itself. Call periodically for async mode.
 func (n *Node) Flush(ctx context.Context) error {
+	if n.election != nil {
+		return n.quorumFlush(ctx)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := n.available(); err != nil {
@@ -452,12 +528,22 @@ func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r := n.receipt()
-	return Status{ID: n.image.ID, Group: n.image.Group, Role: n.image.Role, Epoch: n.image.Epoch, Last: r.Received, Received: r.Received, Durable: r.Durable, Applied: r.Applied, Checkpoint: n.image.Base, Committed: r.Committed, Persistent: persistent(n.options), Available: n.available() == nil, RejoinID: n.image.RejoinID, ControlReady: n.storageAvailable() == nil, ControlRole: n.image.Maintenance.ControlRole, SwitchID: n.image.Maintenance.ID, PendingConfiguration: n.image.PendingConfiguration, ConfigurationID: n.image.ConfigurationID, RetentionID: n.image.RetentionID}
+	status := Status{ID: n.image.ID, Group: n.image.Group, Role: n.image.Role, Epoch: n.image.Epoch, Last: r.Received, Received: r.Received, Durable: r.Durable, Applied: r.Applied, Checkpoint: n.image.Base, Committed: r.Committed, Persistent: persistent(n.options), Available: n.available() == nil, RejoinID: n.image.RejoinID, ControlReady: n.storageAvailable() == nil, ControlRole: n.image.Maintenance.ControlRole, SwitchID: n.image.Maintenance.ID, PendingConfiguration: n.image.PendingConfiguration, ConfigurationID: n.image.ConfigurationID, RetentionID: n.image.RetentionID}
+	status.LastLogEpoch, status.LastLogIndex, _, _ = n.lastLogLocked()
+	if n.election != nil {
+		status.Leader = n.election.leader
+		status.VotedFor = n.image.VotedFor
+		status.Configuration = n.election.configuration
+	}
+	return status
 }
 
 // Read runs a query after the configured barrier; a follower waits until its
 // applied commit reaches minLSN.
 func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, error) {
+	if n.election != nil {
+		return n.quorumQuery(ctx, query, 0, minLSN)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -478,11 +564,14 @@ func (n *Node) Read(ctx context.Context, query []byte, minLSN uint64) (Result, e
 	return Result{Data: bytes.Clone(data)}, err
 }
 
-// ChangeRole is low-level: the cluster controller must fence old writers and
-// prove the required committed prefix before calling it. No timeout election.
+// ChangeRole is a low-level storage primitive. Running groups reject direct
+// assignment of roles; use TransferLeadership for a controlled handoff.
 func (n *Node) ChangeRole(epoch uint64, role rivulet.Role, required uint64) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.election != nil {
+		return E(Invalid, "consensus roles are controlled by elections")
+	}
 	if n.image.Role == rivulet.Maintenance {
 		return n.changeMaintenanceRole(epoch, role, required)
 	}
@@ -531,6 +620,7 @@ func (n *Node) changeRole(epoch uint64, role rivulet.Role, required uint64) erro
 		n.image.Entries = n.image.Entries[:n.image.Commit-n.image.Base]
 	}
 	n.image.Epoch = epoch
+	n.log(slog.LevelInfo, "replication.role_changed", "epoch", epoch, "role", role, "required_commit", required)
 	if n.image.Maintenance.ID != "" {
 		n.image.Maintenance.ControlRole = role
 		n.image.Role = rivulet.Maintenance
@@ -542,12 +632,17 @@ func (n *Node) changeRole(epoch uint64, role rivulet.Role, required uint64) erro
 
 // Close releases the node's log store; every later operation fails.
 func (n *Node) Close() error {
+	if n.election != nil {
+		n.election.cancel()
+		<-n.election.done
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
 		return nil
 	}
 	n.closed = true
+	n.log(slog.LevelInfo, "replication.node_closed", "epoch", n.image.Epoch, "committed", n.image.Commit)
 	if n.options.LogStore != nil {
 		return n.options.LogStore.Close()
 	}

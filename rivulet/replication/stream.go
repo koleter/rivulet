@@ -173,6 +173,9 @@ func (n *Node) openCheckpoint(c Checkpoint) (io.ReadCloser, error) {
 func (n *Node) SyncCheckpoint(ctx context.Context, frame CheckpointFrame, reader io.Reader) ([]Receipt, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.election != nil {
+		return nil, E(Invalid, "consensus nodes reject ordinary checkpoints")
+	}
 	if err := n.available(); err != nil {
 		return nil, err
 	}

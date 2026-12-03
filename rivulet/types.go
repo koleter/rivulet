@@ -23,7 +23,9 @@ type Status struct {
 	// Epoch is the group epoch the node acts under; Last is the highest
 	// received log position; Committed is the highest position treated as
 	// committed.
-	Epoch, Last, Committed uint64
+	Epoch, Last, Committed          uint64
+	LastLogEpoch, LastLogIndex      uint64 // durable tail, including a checkpoint anchor
+	Leader, VotedFor, Configuration string `json:",omitempty"`
 	// Received, Durable and Applied are log progress positions reported by
 	// replicas; Checkpoint is the position up to which recovery state is
 	// durably snapshotted.

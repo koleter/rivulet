@@ -1,4 +1,4 @@
-package tcptransport_test
+package replication_test
 
 import (
 	"context"
@@ -12,12 +12,12 @@ import (
 
 func TestIndependentTCPRejoinAndOptIn(t *testing.T) {
 	ctx := context.Background()
-	p, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 2, Role: rivulet.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
+	p, err := r.OpenStorageForTest(r.Options{ID: "p", Group: "g", Epoch: 2, Role: rivulet.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	q, err := r.New(r.Options{ID: "q", Group: "g", Epoch: 2, Role: rivulet.Recovering, RejoinID: "op", LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
+	q, err := r.OpenStorageForTest(r.Options{ID: "q", Group: "g", Epoch: 2, Role: rivulet.Recovering, RejoinID: "op", LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
 	if err != nil {
 		t.Fatal(err)
 	}

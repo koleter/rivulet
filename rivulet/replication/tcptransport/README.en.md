@@ -47,3 +47,9 @@ Client Close interrupts work and releases connections. Server Close stops admiss
 SyncCheckpoint supports streamed follower bootstrap. OpenRecoveryArchive/InstallRecoveryArchive transfer raw recovery archives in chunks up to 64 KiB, validating declared sizes and terminators. The replication core still validates checksums, epochs and recovery authority. Fully consumed downloads return their connection to the pool; early Close discards it. Always close download readers. Streams bypass the JSON frame limit while remaining subject to MaxStreamBytes, TransferOptions and deadlines.
 
 Recovery RPCs require explicit `AllowRejoin: true`. Installation leaves a node quarantined until ActivateRejoin validates its committed evidence. Role changes and maintenance release remain Go API/application control operations; no additional remote management writes are exposed.
+
+## Consensus RPCs and discovery
+
+All group nodes expose probe/vote/append/fetch/snapshot RPCs and raw snapshot uploads. Ordinary replication/snapshot administration cannot bypass consensus checks. Internal clients use one endpoint and trusted member authentication. Business clients may enable `DiscoverLeader: true` with multiple seed URLs; discovery is read-only and writes are sent once. Network failures/InDoubt do not replay writes. Group Read/Query require the primary and a fresh quorum barrier.
+
+Operators/controllers call `client.TransferLeadership(ctx, "n2")` against the current primary. The internal election-transfer RPC validates a committed intent and runs a real election; direct role assignment is not a handoff mechanism. Inspect status after unknown transfer outcomes.

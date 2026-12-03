@@ -1,86 +1,105 @@
-# replication：集群模块中的可选主从复制
+# replication：自动选主与主从复制
 
 [中文](README.md) | [English](README.en.md)
 
-导入 `github.com/koleter/rivulet/replication`，与 rivulet 共用 go.mod 和版本。提供非 Raft 的一主一从、一主多从、直接与级联复制；主权与旧主隔离由集群控制器及业务提供。
+`replication.New` 默认启动组内故障检测、预投票和选举，无需启用开关。主节点失联后，可互通的投票多数派会选出新主；人工和外部控制器也可通过 `TransferLeadership` 决定计划内切换的时机和目标。所有切换都遵守相同的任期、日志资格和多数派规则。
 
-## 接口与实现
+## 创建复制组
 
-- `StateMachine`：Apply、Query、Snapshot、Restore，处理业务字节，不绑定数据库模型。
-- `LogStore`：Load、Read、Append、SaveMetadata、TruncateSuffix、Sync、Install、Persistent、Close。
-- `IndexedLogStore`：增加 Head，支持节点按位置读取/重放，避免全量 Load；新分段日志与框架默认引擎适配器均实现。
-- `NewMemoryLog()`：非持久化；`OpenFileLog(FileLogOptions{Path: ...})`：持久化文件日志。
-- `AckPolicy`：Count(0/1/N)、All、Priority；`Condition`：Received、Durable、Applied。
-- `TimeoutPolicy`：Wait、ReturnUnknown、Degrade，显式降级结果带 Degraded。
-- `Topology`：Direct、Cascading。每个复制组有独立的角色、epoch、日志与状态机。
-
-全部通过 Options/接口组装，不读取业务配置文件。Role、Status、StateStore 与根包 rivulet 共用；Node 直接满足 rivulet.Target。
+每个成员配置同一份 `Voters`，以及除自身以外的 `Peers`。投票成员必须使用独立的持久化 LogStore，进程之间不能共享 WAL 文件。`tcptransport.Client` 和 Node 都实现 ConsensusPeer。
 
 ```go
-log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{Path: "/data/group-a-log", SegmentBytes: 16 << 20})
+log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{
+    Path: "/data/orders/n1", SegmentBytes: 16 << 20,
+})
 if err != nil { return err }
 node, err := replication.New(replication.Options{
-    ID: "p", Group: "a", Epoch: 1, Role: rivulet.Primary,
+    ID: "n1", Group: "orders",
     LogStore: log, NewStateMachine: newBusinessMachine,
-    Members: []string{"f"}, Downstream: []replication.Peer{follower},
-    AckPolicy: replication.Count(1), AckCondition: replication.Durable{},
-    BatchEntries: 128, BatchBytes: 4 << 20,
-    CacheEntries: 128, CacheBytes: 4 << 20,
-    CheckpointEntries: 10_000, MaxLogEntries: 100_000,
+    Voters: []string{"n1", "n2", "n3"},
+    Peers: map[string]replication.ConsensusPeer{
+        "n2": n2Client, "n3": n3Client,
+    },
+    AckPolicy: replication.Quorum{},
+    ReplicationTargets: []string{"n1", "n2", "n3"}, // 可省略，默认全部成员
+    Election: replication.ElectionOptions{ // 仅调整调度参数，零值也会竞选
+        HeartbeatInterval: 100 * time.Millisecond,
+        ElectionTimeout: time.Second,
+        RankDelay: 150 * time.Millisecond,
+        ReplicaSources: true,
+    },
+    Logger: slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
+        Level: slog.LevelDebug,
+    })),
 })
 if err != nil { _ = log.Close(); return err }
 defer node.Close()
 ```
 
-newBusinessMachine 和 follower 由业务注入。每个节点/分片独占 LogStore；New 成功后 Node 接管其关闭，失败时调用方关闭。文件路径必须单进程独占，库不提供跨进程锁。根包 MemoryStore/FileStore 仍是控制元数据存储，也保留用于旧镜像路径。
+New 成功后后台运行；Close 取消并等待后台工作。未提供 Voters/Peers 的独立节点默认以自身为唯一投票成员；多节点组必须明确提供完整成员和地址。Epoch 零值从 1 开始，Role 启动参数不授予主权。节点即使持久化角色是 Primary，重启后也先成为 Follower，再重新取得多数票。
 
-## 增量复制与恢复
+StateMachine 必须确定且无不可重复的外部副作用，Apply error 使节点停止服务；业务拒绝应编码在返回结果中。Query 必须只读；Snapshot 必须规范化并覆盖完整业务状态和幂等结果。New 成功后 Node 接管 LogStore 的关闭，失败时由调用方关闭。
 
-每轮先探测接收端实际位置和摘要，再按 BatchEntries/BatchBytes 发送缺失日志。提交边界随批次推进；已追平时只发送边界。级联节点独立探测下游，不直接转发上游的增量批次。单条合法命令可超过 BatchBytes，命令上限由 MaxPayload 控制。
+## 故障选举和受控切换
 
-Status 提供 Received、Durable、Committed、Applied、Checkpoint；Last 是 Received 的兼容字段。存储失败时，Durable/Committed 只报告最后一次成功持久化的位置，节点 Available=false；内存 Applied 可能暂时领先，不能用作切换证据。Durable 确认要求持久日志和已保存的提交边界；Applied 本身不承诺掉电持久性。
+自动竞选按最后持久日志 `(LastLogEpoch, LastLogIndex)` 排名，包括快照锚点；日志较新的更早尝试，再参考 Priority（小者优先）和随机延迟。节点当前 CurrentEpoch 大不代表日志更新。预投票避免隔离节点不断抬高任期；正式投票前保存 epoch 和 VotedFor，同任期只投给一个候选者。
 
-文件日志逐条追加带长度、校验和和版本的记录，Sync 执行 fsync。恢复会移除物理上不完整的最后一条记录；完整记录的校验失败返回 ErrCorruptLog，不跳过。存储失败后节点停止服务，必须重新打开恢复。Read 使用左闭右开区间，读取已回收位置返回 ErrCompacted。
+主节点失去多数派后退回 Follower。少数派不能确认新写或执行强一致主读。日志不满足资格的节点不会因先发起或人工指定而获胜。
 
-Apply 必须确定且无不可重复外部副作用，普通业务拒绝编码进结果；Apply error 视为副本故障。Query 必须只读，Snapshot 必须规范化并覆盖完整状态，包括幂等结果、锁、PREPARE 和提交决定。
+计划内维护、人工操作或外部控制器直接调用当前主节点：
 
-## 快照与安全回收
-
-`Node.Checkpoint(ctx)` 要求所有已配置后代副本确认应用当前提交位置，然后原子持久化完整检查点和剩余未提交日志，再回收此前日志。该操作不使用超时降级；离线成员会阻止回收。存在下游时，Members 必须列出全部后代 ID。
-
-落后于回收位置的空副本通过快照引导，再追赶增量日志。非空副本若不能证明其已提交前缀与快照一致，会拒绝自动覆盖；较旧备份需要业务先隔离旧实例，再显式安排恢复。不要通过删除数据来掩盖分歧。
-
-此处回收的是复制日志；应用版本历史、幂等结果和数据库对象的 GC 由业务另外设计。默认不自动回收。配置 CheckpointEntries 并调度 Node.Maintain 后可按阈值检查点；MaxLogEntries 可阻止主节点保留日志继续增长，离线成员仍阻止回收。RecoveryBudget 对恢复条数、负载字节及协作式耗时设限，Node.Resources 提供节点缓存与重放计数。
-
-## 故障副本重新加入
-
-Recovering 是持久化的隔离角色，需通过 Options.Role=Recovering、RejoinID 与 LogStore 创建。它拒绝普通读写、Sync/ACK 和 ChangeRole，只开放 RejoinAnchor、RecoverySnapshot、InstallRejoin 和 ActivateRejoin 恢复流程。框架从管理存储中的已隔离票据创建此状态，不按旧 Primary Options 启动。
-
-源节点必须在同组同 epoch 的已提交历史中证明目标锚点；目标独立校验来源、提交前缀与快照。无法证明或提交日志分歧时拒绝覆盖，只允许安全替换未提交尾部。恢复快照不需要正常 follower 确认，因此严格一主一从在缺失从节点时仍可恢复。
-
-激活仅允许同 epoch 的 follower，绑定操作 ID、位置和摘要，持久激活证据支持管理回复丢失、日志回收和节点重启。管理状态机在 rivulet.RejoinController，业务启动/传输通过 RejoinBackend 注入。独立 tcptransport 的恢复 RPC 通过 AllowRejoin 显式开启；框架通过 AllowAdministration 开启。
-
-Maintenance 是另一种持久隔离角色，用于已有切换意图的幸存副本冷启动。Options.SwitchRecovery 注入 rivulet.SwitchTicket；本地提交前缀、旧/新 epoch 和角色必须匹配，空盘不能冒充原副本。业务读写、普通复制和 ACK 在角色变更后仍关闭；Status.ControlRole/ControlReady/SwitchID 提供管理证据。管理方确认拓扑发布后调用 ReleaseSwitch；框架的管理 RPC 额外核对 LastSwitch。直接使用本包时，该核对由调用者负责。独立 tcptransport 尚未暴露此释放 RPC，可通过 Go API 或业务 Transport 接入。
-
-## 读写、未知结果与切换
-
-Execute 写主，Query 查主，Read 可查从并指定最小应用位置，Flush 用于后台异步追赶。网络超时可能已提交；复用同一幂等 ID 查询或重试。暂时查不到结果不代表以后不会提交。
-
-切换需要真正隔离旧主、提交证据和唯一控制权，ACK 票数不构成选主协议。一主一从失去一个节点后，继续等待一个从节点确认会阻止写入；更弱的策略必须显式配置，框架不自动降低保证。
-
-## 示例、兼容与范围
-
-在 rivulet 目录运行：
-
-```sh
-go run ./examples/counter
-go test -race ./...
+```go
+ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+err := node.TransferLeadership(ctx, "n2")
+// TCP 客户端同样支持：client.TransferLeadership(ctx, "n2")
 ```
 
-[多进程 KV 示例](../examples/kv/README.md) 支持分片主从交错部署、文件/内存日志、请求结果查询、checkpoint 和进程重启。
+流程是暂停接纳本节点的新提案、提交目标绑定的切换意图、确认多数派及目标都保存该意图、追平目标日志，再触发目标竞选下一任期。投票方独立核对已提交意图和日志资格，目标提交本任期屏障并确认多数派后才完成切换。内部空日志与切换意图不交给业务 Apply。
 
-LogStore 路径使用 v3 检查点镜像，能读取并一次性导入旧 v2 镜像；旧 Store 路径保留。框架默认使用按记录存储的引擎适配器。旧 v1 仍需显式迁移；旧二进制不能读取 v3，当前不提供混合版本滚动升级保证。
+自动故障检测在整个过程中继续运行。目标离线、网络分区或取消不会留下永久停止竞选的状态；原主仍合法时可以继续工作，若主权已经转移则拒绝旧主写入。回复丢失可能返回 InDoubt，应查询 Status 确认当前主；对已经接任的目标请求转移到自己可幂等完成。不能用 ChangeRole 直接强制分配主权。
 
-旧 OpenFileLog 格式为版本 1，仍保留完整内存后缀并在检查点时整体替换。新增 OpenSegmentedLog 在独占目录使用分段数据、磁盘位置索引和版本 1 原子清单，Node 只保留有限缓存；小型段描述符随未回收段数增长。跨进程控制权仲裁由应用负责。tcptransport 提供原生 TCP 和 TLS/mTLS，普通 JSON 帧默认上限 32 MiB；StreamMachine/StreamLogStore/CheckpointPeer 与 Probe.Streaming 接入原始分块检查点和空副本引导，恢复归档也支持流式传输及限速。原 HTTP 传输已移除，迁移方式及限制见[传输说明](tcptransport/README.md)。所有数据持久性均依赖实际存储和 fsync/原子替换约定；不使用 Raft。
+## 复制目标和确认策略
 
-资源预算、缓存和回收参数见[资源控制接口](resources.go)，持久日志实现见[segmented.go](segmented.go)。分段示例可执行 `go run ./examples/segmented`（从 rivulet 目录）。
+复制给谁与等待谁独立配置：
+
+| 配置 | 返回前的确认条件 |
+| --- | --- |
+| `Quorum{}` | 包含主节点在内的严格多数派 |
+| `Count(N)` | 额外等待任意 N 个从节点 |
+| `All{}` | 等全部配置副本 |
+| `Fixed{Nodes: ids, Required: N}` | 等固定集合中任意 N 个；Required=0 等全部；本机被列出时计一次 |
+| `ReplicationTargets` | 限制实际日志目的节点；空值表示全部成员，控制消息仍发给全部投票成员 |
+
+组内多数派持久化提交是安全下限，Count/Fixed/All 只增加确认条件，不能降低下限或自动 Degrade。确认条件为 Durable。V 个投票成员需要 `floor(V/2)+1` 份持久副本，主节点自身算一份；3/4/5 个成员分别需要 1/2/2 个从节点。离线成员不降低分母。复制目标集合必须足以支持任何候选主的多数派，并能满足自定义 ACK 条件；不满足的配置启动时拒绝。
+
+仅当前任期日志可以通过多数派计数直接推进提交。新主先追加内部空日志，旧任期前缀随它一起确认。超时可能发生在提交之后，返回 InDoubt；业务查询或重试必须复用原请求 ID。
+
+Query/Read 要求当前主节点、本任期已提交屏障和新的一轮多数派交互；从节点返回 NotPrimary。快照导出是管理操作，不替代强一致业务读取。
+
+## 从节点同步、快照与恢复
+
+开启 `Election.ReplicaSources` 后，落后副本可从已追平的同组副本获取日志，失败后回退主节点。接收端逐条核对当前主提供的 index/epoch/digest 和日志前缀；数据来源不授予提交权限。FetchEntries 只读取本地日志，不递归形成复制环。回执按实际成员身份去重。
+
+BatchEntries/BatchBytes 控制发送批次，协议上限为每批 4096 条、32 MiB 负载。单条命令由 MaxPayload 限制，两端传输帧上限须兼容。增量日志被回收时安装已校验的共识快照；迟到快照保留匹配前缀之后已经确认的日志尾部，不覆盖已提交分歧。
+
+`Checkpoint` 可以在本地保存已提交状态并回收日志，离线成员通过快照追赶。进行中的切换意图不会被本节点检查点回收。TCP 使用原始上传流传输快照，非流式 StateMachine 仍需在内存中恢复完整业务状态。RPC 和选举超时应覆盖实际传输耗时。
+
+LogStore 包括内存/文件/分段实现；内存实现供存储组件使用，运行投票组要求持久化增量日志。OpenSegmentedLog 配合 IndexedLogStore、有限缓存和 RecoveryBudget 限制回放开销。CheckpointEntries 配合 Maintain 执行阈值回收，MaxLogEntries 限制保留日志，Resources 查看缓存与恢复计数。每个分片独立日志与状态机。
+
+投票集合固定，配置摘要持久化在日志中。不能直接修改 Voters 重开原 WAL，也不能把旧版非空、没有共识配置的日志自动转换为新组。在线增删投票成员需要安全配置变更协议；原始的恢复票据、角色变更和放置接口不能绕过运行组的主权协议。
+
+## TCP、日志和示例
+
+内部 Peer Client 使用一个明确的节点地址；业务 Client 可配置多个种子 URLs 和 DiscoverLeader，操作前只读发现任期最高的可用主，再提交一次请求。网络错误和未知写入结果不自动重放。跨机器使用独立集群 CA、mTLS 和身份授权；协议不处理恶意成员。
+
+Logger 默认 slog.Default。Info 记录启停、投票、升降主、同步源、快照和 leadership.transfer_*；Debug 记录批次、LSN、提交和确认；Warn/Error 记录同步失败、超时、多数派丢失和磁盘错误。字段包括 node/group/epoch/target，不输出业务命令和值。
+
+参见 [多进程 KV](../examples/kv/README.md)、[TCP 传输](tcptransport/README.md)、[资源接口](resources.go)。在模块目录执行：
+
+```sh
+go test -race ./...
+go vet ./...
+go run ./examples/counter
+go run ./examples/segmented
+```

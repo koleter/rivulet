@@ -1,16 +1,5 @@
-// Command counter demonstrates one-primary/two-follower replication over real
-// TCP using the optional TCP transport.
-//
-// It starts two follower Nodes ("f1" and "f2"), each exposing its replication
-// endpoint through an tcptransport.Server, then creates a primary Node that
-// streams commands downstream with the All ACK policy on the Applied
-// condition. Two idempotent Execute calls commit a total delta of 42, and the
-// final counter value is read from every node to show that all replicas
-// converged to the same committed state.
-//
-// Run from the module root:
-//
-//	GOWORK=off go run ./examples/counter
+// Command counter demonstrates an automatically elected three-node counter
+// group over TCP and a controlled leadership transfer without losing writes.
 package main
 
 import (
@@ -19,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/koleter/rivulet"
@@ -33,64 +23,102 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// run builds the three-node cluster, executes two commands, and prints the
-// counter value observed by each node.
 func run() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	var servers []*tcptransport.Server
-	var clients []*tcptransport.Client
-	var nodes []*r.Node
+	dir, err := os.MkdirTemp("", "rivulet-counter-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	ids := []string{"n1", "n2", "n3"}
+	listeners := map[string]net.Listener{}
+	clients := map[string]*tcptransport.Client{}
+	nodes := map[string]*r.Node{}
+	servers := []*tcptransport.Server{}
 	defer func() {
-		for _, client := range clients {
-			_ = client.Close()
-		}
 		for _, s := range servers {
 			_ = s.Close(context.Background())
 		}
 		for _, n := range nodes {
 			_ = n.Close()
 		}
+		for _, c := range clients {
+			_ = c.Close()
+		}
+		for _, l := range listeners {
+			_ = l.Close()
+		}
 	}()
-	var peers []r.Peer
-	for _, id := range []string{"f1", "f2"} {
-		n, err := r.New(r.Options{ID: id, Group: "counter", Epoch: 1, Role: rivulet.Follower, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New})
-		if err != nil {
-			return err
+	for _, id := range ids {
+		l, e := net.Listen("tcp", "127.0.0.1:0")
+		if e != nil {
+			return e
 		}
-		nodes = append(nodes, n)
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
-		server, err := tcptransport.Start(tcptransport.ServerOptions{Listener: listener, Groups: map[string]*r.Node{"counter": n}})
-		if err != nil {
-			return err
-		}
-		servers = append(servers, server)
-		client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{server.URL()}, Group: "counter"})
-		clients = append(clients, client)
-		peers = append(peers, client)
+		listeners[id] = l
+		clients[id] = tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{"tcp://" + l.Addr().String()}, Group: "counter"})
 	}
-	primary, err := r.New(r.Options{ID: "primary", Group: "counter", Epoch: 1, Role: rivulet.Primary, LogStore: r.NewMemoryLog(), NewStateMachine: counter.New, Members: []string{"f1", "f2"}, Downstream: peers, AckPolicy: r.All{}, AckCondition: r.Applied{}})
-	if err != nil {
-		return err
+	for i, id := range ids {
+		log, e := r.OpenFileLog(r.FileLogOptions{Path: filepath.Join(dir, id+".wal")})
+		if e != nil {
+			return e
+		}
+		peers := map[string]r.ConsensusPeer{}
+		for _, other := range ids {
+			if other != id {
+				peers[other] = clients[other]
+			}
+		}
+		n, e := r.New(r.Options{ID: id, Group: "counter", LogStore: log, NewStateMachine: counter.New, Voters: ids, Peers: peers, AckPolicy: r.All{}, Election: r.ElectionOptions{Priority: i, ReplicaSources: true}})
+		if e != nil {
+			_ = log.Close()
+			return e
+		}
+		nodes[id] = n
+		s, e := tcptransport.Start(tcptransport.ServerOptions{Listener: listeners[id], Groups: map[string]*r.Node{"counter": n}})
+		if e != nil {
+			return e
+		}
+		servers = append(servers, s)
 	}
-	nodes = append(nodes, primary)
+	var primary *r.Node
+	for primary == nil {
+		for _, id := range ids {
+			if nodes[id].Status().Role == rivulet.Primary {
+				primary = nodes[id]
+				break
+			}
+		}
+		if primary == nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
 	payload, _ := json.Marshal(counter.Command{ID: "request-1", Delta: 42})
 	if _, err = primary.Execute(ctx, payload); err != nil {
 		return err
 	}
-	if _, err = primary.Execute(ctx, payload); err != nil {
+	target := "n2"
+	if primary.Status().ID == target {
+		target = "n3"
+	}
+	if err = primary.TransferLeadership(ctx, target); err != nil {
 		return err
 	}
-	for _, n := range nodes {
-		result, err := n.Read(ctx, []byte("value"), primary.Status().Committed)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("%s: %s\n", n.Status().ID, result.Data)
+	if _, err = nodes[target].Execute(ctx, payload); err != nil {
+		return err
+	} // idempotent across handoff
+	result, err := nodes[target].Query(ctx, []byte("value"))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("primary=%s value=%s\n", target, result.Data)
+	for _, id := range ids {
+		s := nodes[id].Status()
+		fmt.Printf("%s: role=%s epoch=%d committed=%d\n", id, s.Role, s.Epoch, s.Committed)
 	}
 	return nil
 }

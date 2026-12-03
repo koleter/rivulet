@@ -20,6 +20,7 @@ import (
 // tls://. TLSConfig is cloned; plaintext endpoints reject a TLS configuration.
 type ClientOptions struct {
 	URLs                                []string
+	DiscoverLeader                      bool // read-only discovery before commands/queries; never replays an unknown write
 	Group                               string
 	TLSConfig                           *tls.Config
 	Timeout, StreamTimeout, IdleTimeout time.Duration
@@ -51,6 +52,13 @@ func applicationError(err error) error {
 }
 
 func (c *Client) call(ctx context.Context, method string, input, output any) error {
+	if c.options.DiscoverLeader && (method == "read" || method == "query" || method == "status" || method == "checkpoint" || method == "flush" || method == "transfer-leadership") {
+		endpoint, err := c.DiscoverPrimary(ctx)
+		if err != nil {
+			return err
+		}
+		return applicationError(c.wire.Call(ctx, endpoint, c.options.Group, method, input, output))
+	}
 	if len(c.options.URLs) != 1 {
 		return fmt.Errorf("one replica endpoint required")
 	}
@@ -61,6 +69,14 @@ func (c *Client) call(ctx context.Context, method string, input, output any) err
 // Network failures and InDoubt replies are returned without replaying a write.
 func (c *Client) Execute(ctx context.Context, command []byte) (r.Result, error) {
 	var result r.Result
+	if c.options.DiscoverLeader {
+		endpoint, err := c.DiscoverPrimary(ctx)
+		if err != nil {
+			return result, err
+		}
+		err = applicationError(c.wire.Call(ctx, endpoint, c.options.Group, "command", command, &result))
+		return result, err
+	}
 	var last error = r.E(r.Unavailable, "no endpoints")
 	for _, base := range c.options.URLs {
 		if err := ctx.Err(); err != nil {
@@ -199,3 +215,88 @@ func (c *Client) InstallRecoveryArchive(ctx context.Context, a r.Archive, reader
 var _ r.Peer = (*Client)(nil)
 var _ r.CheckpointPeer = (*Client)(nil)
 var _ r.RecoveryArchiver = (*Client)(nil)
+
+func (c *Client) ProbeElection(ctx context.Context) (r.ElectionProbe, error) {
+	var out r.ElectionProbe
+	err := c.call(ctx, "election-probe", nil, &out)
+	return out, err
+}
+func (c *Client) RequestVote(ctx context.Context, in r.VoteRequest) (r.VoteReply, error) {
+	var out r.VoteReply
+	err := c.call(ctx, "election-vote", in, &out)
+	return out, err
+}
+func (c *Client) AppendEntries(ctx context.Context, in r.AppendRequest) (r.AppendReply, error) {
+	var out r.AppendReply
+	err := c.call(ctx, "election-append", in, &out)
+	return out, err
+}
+func (c *Client) FetchEntries(ctx context.Context, in r.FetchRequest) ([]r.Entry, error) {
+	var out []r.Entry
+	err := c.call(ctx, "election-fetch", in, &out)
+	return out, err
+}
+func (c *Client) InstallConsensusSnapshot(ctx context.Context, in r.ConsensusSnapshot) (r.AppendReply, error) {
+	var out r.AppendReply
+	err := c.call(ctx, "election-snapshot", in, &out)
+	return out, err
+}
+
+var _ r.ConsensusPeer = (*Client)(nil)
+
+// DiscoverPrimary inspects seed statuses without issuing a write. A stale
+// isolated primary may still advertise itself; the consensus read/write barrier
+// on the selected server remains authoritative. Unknown writes are never replayed.
+func (c *Client) DiscoverPrimary(ctx context.Context) (string, error) {
+	type response struct {
+		url    string
+		status r.Status
+		err    error
+	}
+	replies := make(chan response, len(c.options.URLs))
+	for _, endpoint := range c.options.URLs {
+		go func(endpoint string) {
+			attempt, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+			var status r.Status
+			err := applicationError(c.wire.Call(attempt, endpoint, c.options.Group, "status", nil, &status))
+			replies <- response{endpoint, status, err}
+		}(endpoint)
+	}
+	var best response
+	for range c.options.URLs {
+		reply := <-replies
+		if reply.err != nil || reply.status.Group != c.options.Group || !reply.status.Available || reply.status.Role != "primary" {
+			continue
+		}
+		if best.url == "" || reply.status.Epoch > best.status.Epoch {
+			best = reply
+		}
+	}
+	if best.url == "" {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return "", r.E(r.Unavailable, "no primary discovered")
+	}
+	return best.url, nil
+}
+
+func (c *Client) InstallConsensusSnapshotStream(ctx context.Context, in r.ConsensusSnapshot, reader io.Reader) (r.AppendReply, error) {
+	var out r.AppendReply
+	if len(c.options.URLs) != 1 {
+		return out, fmt.Errorf("one consensus endpoint required")
+	}
+	err := c.wire.Upload(ctx, c.options.URLs[0], c.options.Group, "election-snapshot-stream", in, &out, reader, in.Checkpoint.Size)
+	return out, applicationError(err)
+}
+
+var _ r.ConsensusSnapshotStreamer = (*Client)(nil)
+
+// TransferLeadership requests a controlled handoff from the current primary.
+func (c *Client) TransferLeadership(ctx context.Context, target string) error {
+	return c.call(ctx, "transfer-leadership", struct{ Target string }{target}, nil)
+}
+func (c *Client) RequestLeadership(ctx context.Context, in r.LeadershipTransfer) error {
+	return c.call(ctx, "election-transfer", in, nil)
+}

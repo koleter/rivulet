@@ -2,7 +2,7 @@
 
 [中文](README.md) | [English](README.en.md)
 
-Rivulet is an independent Go module for membership maintenance, controlled failover, and optional primary/replica replication. It depends only on the Go standard library, with no dependency on the database framework or storage library. All settings are supplied through Options or interfaces; no application configuration files are read.
+Rivulet is an independent Go module for membership maintenance, automatic failure elections, controlled leadership transfer and primary/replica replication. It depends only on the Go standard library, with no dependency on the database framework or storage library. All settings are supplied through Options or interfaces; no application configuration files are read.
 
 ## Go version
 
@@ -35,7 +35,7 @@ Membership maintenance and replication share one module, version, and release cy
 
 NewMembership provides Register, Heartbeat, Drain, Leave, Expire, and List. Session/Generation reject traffic from stale registrations. Heartbeats preserve the draining state. A timeout only marks a member Suspect; it does not grant primary authority.
 
-ManualFenced, Planned, and AutomaticFenced provide manual, planned, and automatic controlled failover. Automatic detection still requires actual fencing of the former primary, commit evidence, and exclusive control authority. MemoryAuthority / DurableAuthority both require a single active owner; a persistent epoch is not a protocol for arbitrating multiple active controllers. A Target may be a replication Node or an application service.
+ManualFenced, Planned, and AutomaticFenced provide manual, planned, and automatic controlled failover. Automatic detection still requires actual fencing of the former primary, commit evidence, and exclusive control authority. MemoryAuthority / DurableAuthority both require a single active owner; a persistent epoch is not a protocol for arbitrating multiple active controllers. The low-level controllers apply to application-defined Targets; running replication groups use TransferLeadership rather than direct role assignment.
 
 The membership registry and authority each require a single owner. A Fencer must actually prevent writes by the former primary; changing routing or heartbeat status is insufficient.
 
@@ -45,9 +45,9 @@ The replication package accepts application bytes and a StateMachine without int
 
 MemoryStore / FileStore are implemented in the root package, with convenience aliases in the replication package. Each component needs its own Store instance, storage slot, and Path to avoid overwriting another component's state. The file implementation uses checksums, fsync, atomic rename, and directory fsync; it does not provide cross-process locking.
 
-Checkpoint persists complete recovery state and collects committed logs after all configured replicas confirm application. Offline replicas block collection. Empty replicas can bootstrap from snapshots; unproven committed prefixes on nonempty replicas are never overwritten automatically.
+Checkpoint persists committed recovery state and collects logs locally; offline replicas catch up through verified snapshots. Empty replicas can bootstrap from snapshots; unproven committed prefixes on nonempty replicas are never overwritten automatically.
 
-See the [replication README](replication/README.en.md) for details. The existing primary/replica implementation does not use Raft; the module consolidation introduces no Raft dependency.
+See the [replication README](replication/README.en.md). Every New starts automatic failure elections; ElectionOptions only tunes scheduling. Operators and external controllers use Node/Client.TransferLeadership for planned handoff through the same voting protocol. Voters/Peers define fixed membership and Logger supplies structured events. There is no election enable/disable mode.
 
 ## Topology metadata and rejoin
 
@@ -93,3 +93,7 @@ Client defaults are 3s ordinary RPCs, 5m streams and four connections. Server de
 Incremental logging, conservative checkpoint collection, and failure recovery are implemented. OpenSegmentedLog, IndexedLogStore, bounded node caches, recovery budgets, retention limits, and threshold-based Maintain checkpoints are implemented. Legacy OpenFileLog and in-memory logs still retain their full suffix. Optional StreamMachine/StreamLogStore/CheckpointPeer interfaces support raw streamed checkpoints with segmented logs; applications can inject their storage and transport adapters. Recovery archives support raw streaming and per-transfer bandwidth throttling. Simultaneous management writers and a production SLA are not provided. See [resource control interfaces](replication/resources.go).
 
 Topology uses configuration or local state files and requires no external database. `PlacementController` and `PlanBalance` support resumable whole-group changes and bounded balancing through backend interfaces. The library remains standard-library-only. See [placement changes](placement.go) and [balance planning](balance.go).
+
+## Group configuration update
+
+Election is always active. ElectionOptions is a value containing scheduling parameters; configure membership through Options.Voters/Peers and destinations through ReplicationTargets. Members/Downstream/Promotion are storage primitives rather than group bootstrap configuration. Use TransferLeadership for planned changes. Existing consensus WAL membership hashes remain compatible; do not delete durable voting state.

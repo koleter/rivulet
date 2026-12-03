@@ -347,6 +347,9 @@ func (n *Node) RestoreArchive(ctx context.Context, a Archive, reader io.Reader, 
 // installArchive stages and verifies an archive payload, restores a new state
 // machine from it, and installs the resulting log state.
 func (n *Node) installArchive(ctx context.Context, a Archive, reader io.Reader, o TransferOptions) error {
+	if n.election != nil {
+		return E(Invalid, "consensus recovery requires consensus snapshots")
+	}
 	if n.options.LogStore == nil {
 		return E(Invalid, "archive installation requires incremental log")
 	}

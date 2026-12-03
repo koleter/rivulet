@@ -95,7 +95,7 @@ func unary[T any](req tcpwire.Request, f func(T) (any, error)) (tcpwire.Operatio
 }
 
 func prepare(ctx context.Context, req tcpwire.Request, n *r.Node, allowRejoin bool, maxStream int64) (tcpwire.Operation, error) {
-	wantsUpload := req.Method == "sync-checkpoint" || req.Method == "rejoin-archive"
+	wantsUpload := req.Method == "sync-checkpoint" || req.Method == "rejoin-archive" || req.Method == "election-snapshot-stream"
 	wantsStream := wantsUpload || req.Method == "recovery-archive"
 	if req.Upload != wantsUpload || req.Streaming != wantsStream {
 		return nil, r.E(r.Invalid, "invalid RPC stream mode")
@@ -107,6 +107,28 @@ func prepare(ctx context.Context, req tcpwire.Request, n *r.Node, allowRejoin bo
 		}
 	}
 	switch req.Method {
+	case "transfer-leadership":
+		return unary(req, func(in struct{ Target string }) (any, error) { return nil, n.TransferLeadership(ctx, in.Target) })
+	case "election-transfer":
+		return unary(req, func(in r.LeadershipTransfer) (any, error) { return nil, n.RequestLeadership(ctx, in) })
+	case "election-probe":
+		return unary(req, func(_ *struct{}) (any, error) { return n.ProbeElection(ctx) })
+	case "election-vote":
+		return unary(req, func(in r.VoteRequest) (any, error) { return n.RequestVote(ctx, in) })
+	case "election-append":
+		return unary(req, func(in r.AppendRequest) (any, error) { return n.AppendEntries(ctx, in) })
+	case "election-fetch":
+		return unary(req, func(in r.FetchRequest) (any, error) { return n.FetchEntries(ctx, in) })
+	case "election-snapshot-stream":
+		return operation(req, func(in r.ConsensusSnapshot, reader io.Reader) (tcpwire.Reply, error) {
+			if in.Checkpoint.Size != req.Size || req.Size <= 0 || req.Size > maxStream {
+				return tcpwire.Reply{}, r.E(r.Invalid, "invalid consensus snapshot stream size")
+			}
+			out, err := n.InstallConsensusSnapshotStream(ctx, in, reader)
+			return tcpwire.Reply{Value: out}, err
+		})
+	case "election-snapshot":
+		return unary(req, func(in r.ConsensusSnapshot) (any, error) { return n.InstallConsensusSnapshot(ctx, in) })
 	case "command":
 		return unary(req, func(b []byte) (any, error) { return n.Execute(ctx, b) })
 	case "query":

@@ -1,4 +1,4 @@
-package tcptransport_test
+package replication_test
 
 import (
 	"bytes"
@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,7 +112,13 @@ func newNode(t *testing.T, o r.Options) *r.Node {
 	if o.NewStateMachine == nil {
 		o.NewStateMachine = counter.New
 	}
-	n, err := r.New(o)
+	var n *r.Node
+	var err error
+	if len(o.Voters) > 0 {
+		n, err = r.New(o)
+	} else {
+		n, err = r.OpenStorageForTest(o)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,5 +329,136 @@ func TestRecoveryArchiveHonorsServerStreamBudget(t *testing.T) {
 	}
 	if _, err := c.Status(ctx); err != nil {
 		t.Fatal("budget rejection poisoned connection", err)
+	}
+}
+
+func TestDiscoveryNeverReplaysUnknownWrite(t *testing.T) {
+	var firstWrites, secondWrites atomic.Int32
+	fake := func(id string, epoch uint64, count *atomic.Int32, unknown bool) *tcpwire.Server {
+		s, err := tcpwire.Start(tcpwire.ServerOptions{Handler: func(_ context.Context, req tcpwire.Request) (tcpwire.Operation, error) {
+			return func(io.Reader) (tcpwire.Reply, error) {
+				if req.Method == "status" {
+					return tcpwire.Reply{Value: r.Status{ID: id, Group: "g", Role: rivulet.Primary, Epoch: epoch, Available: true}}, nil
+				}
+				count.Add(1)
+				if unknown {
+					return tcpwire.Reply{Value: make(chan int)}, nil
+				}
+				return tcpwire.Reply{Value: r.Result{}}, nil
+			}, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close(context.Background()) })
+		return s
+	}
+	first := fake("a", 10, &firstWrites, true)
+	second := fake("b", 9, &secondWrites, false)
+	client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{first.URL(), second.URL()}, Group: "g", DiscoverLeader: true})
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := client.Execute(ctx, []byte("unknown")); err == nil {
+		t.Fatal("unknown write unexpectedly succeeded")
+	}
+	if firstWrites.Load() != 1 || secondWrites.Load() != 0 {
+		t.Fatal("discovery replayed an unknown write", firstWrites.Load(), secondWrites.Load())
+	}
+}
+
+func TestAutomaticConsensusOverMTLS(t *testing.T) {
+	a := testcert.New(t)
+	ids := []string{"a", "b", "c"}
+	listeners := map[string]net.Listener{}
+	clients := map[string]*tcptransport.Client{}
+	nodes := map[string]*r.Node{}
+	for _, id := range ids {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners[id] = listener
+		t.Cleanup(func() { _ = listener.Close() })
+	}
+	for _, id := range ids {
+		c := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{"tls://" + listeners[id].Addr().String()}, Group: "g", TLSConfig: a.Client(t, true)})
+		clients[id] = c
+		t.Cleanup(func() { _ = c.Close() })
+	}
+	for i, id := range ids {
+		log, err := r.OpenFileLog(r.FileLogOptions{Path: filepath.Join(t.TempDir(), "node.wal")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		peers := map[string]r.ConsensusPeer{}
+		for _, other := range ids {
+			if other != id {
+				peers[other] = clients[other]
+			}
+		}
+		n := newNode(t, r.Options{ID: id, Role: rivulet.Follower, LogStore: log, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Voters: ids, Peers: peers, Election: r.ElectionOptions{Priority: i, HeartbeatInterval: 20 * time.Millisecond, ElectionTimeout: 300 * time.Millisecond, RankDelay: 50 * time.Millisecond, Jitter: 20 * time.Millisecond, RPCTimeout: 80 * time.Millisecond, ReplicaSources: true}})
+		nodes[id] = n
+		server, err := tcptransport.Start(tcptransport.ServerOptions{Listener: listeners[id], Groups: map[string]*r.Node{"g": n}, TLSConfig: a.Server(t, true)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = server.Close(context.Background()) })
+	}
+	leader := func(exclude string) string {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, id := range ids {
+				if id == exclude || nodes[id].Status().Role != rivulet.Primary {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				_, err := clients[id].Query(ctx, []byte("value"))
+				cancel()
+				if err == nil {
+					return id
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("mTLS election did not complete")
+		return ""
+	}
+	first := leader("")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	command, _ := json.Marshal(counter.Command{ID: "first", Delta: 3})
+	if _, err := clients[first].Execute(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	target := "b"
+	if target == first {
+		target = "c"
+	}
+	if err := clients[first].TransferLeadership(ctx, target); err != nil {
+		t.Fatal("controlled mTLS transfer", err)
+	}
+	if nodes[target].Status().Role != rivulet.Primary || nodes[first].Status().Role != rivulet.Follower {
+		t.Fatal("mTLS transfer roles did not change")
+	}
+	first = target
+	if err := nodes[first].Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := leader(first)
+	command, _ = json.Marshal(counter.Command{ID: "next", Delta: 5})
+	if _, err := clients[next].Execute(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	result, err := clients[next].Query(ctx, []byte("value"))
+	if err != nil || string(result.Data) != "{\"Value\":8}" {
+		t.Fatal(string(result.Data), err)
+	}
+	probe, err := clients[next].ProbeElection(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = clients[next].RequestVote(ctx, r.VoteRequest{Group: "g", Configuration: probe.Configuration, Candidate: "outsider", Epoch: probe.Epoch + 1}); err == nil {
+		t.Fatal("nonmember vote accepted")
 	}
 }

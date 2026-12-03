@@ -58,6 +58,9 @@ func (n *Node) RecoveryPosition(ctx context.Context) (RecoveryAnchor, error) {
 func (n *Node) ProtectLog(ctx context.Context, id string, epoch uint64) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.election != nil {
+		return E(Invalid, "manual placement is disabled for consensus groups")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -98,6 +101,9 @@ func (n *Node) ReleaseLog(ctx context.Context, id string) error {
 func (n *Node) FreezeConfiguration(ctx context.Context, id string, epoch uint64) (RecoveryAnchor, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.election != nil {
+		return RecoveryAnchor{}, E(Invalid, "consensus membership is fixed")
+	}
 	if err := ctx.Err(); err != nil {
 		return RecoveryAnchor{}, err
 	}

@@ -91,13 +91,13 @@ func TestMaintenanceRejectsMissingOrConflictingLocalProof(t *testing.T) {
 	_ = n.Close()
 	ticket := rivulet.SwitchTicket{Group: "g", Node: "f", OldPrimary: "p", NewPrimary: "f", PreviousEpoch: 1, Epoch: 2, RequiredCommit: 5, Role: rivulet.Primary}
 	log := openLog(t, path)
-	_, err := r.New(r.Options{ID: "f", Group: "g", Epoch: 2, Role: rivulet.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
+	_, err := r.OpenStorageForTest(r.Options{ID: "f", Group: "g", Epoch: 2, Role: rivulet.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
 	_ = log.Close()
 	if err == nil {
 		t.Fatal("insufficient committed prefix accepted")
 	}
 	log = openLog(t, filepath.Join(t.TempDir(), "missing.wal"))
-	_, err = r.New(r.Options{ID: "f", Group: "g", Epoch: 2, Role: rivulet.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
+	_, err = r.OpenStorageForTest(r.Options{ID: "f", Group: "g", Epoch: 2, Role: rivulet.Maintenance, SwitchRecovery: &ticket, LogStore: log, NewStateMachine: counter.New})
 	_ = log.Close()
 	if err == nil {
 		t.Fatal("fresh empty store treated as survivor")

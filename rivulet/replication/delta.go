@@ -251,6 +251,9 @@ func (n *Node) syncFrame(ctx context.Context, f Frame, configuration string) ([]
 	f.Entries = cloneEntries(f.Entries)
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.election != nil {
+		return nil, E(Invalid, "consensus nodes reject ordinary replication")
+	}
 	var available error
 	if configuration != "" {
 		available = n.storageAvailable()

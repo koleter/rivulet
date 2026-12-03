@@ -24,7 +24,7 @@ func walNode(t *testing.T, o r.Options) *r.Node {
 		o.LogStore = r.NewMemoryLog()
 	}
 	o.NewStateMachine = counter.New
-	n, err := r.New(o)
+	n, err := r.OpenStorageForTest(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestWALCrashHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := r.New(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
+	n, err := r.OpenStorageForTest(r.Options{ID: "p", Group: "g", Epoch: 1, Role: rivulet.Primary, LogStore: log, NewStateMachine: counter.New, AckCondition: r.Durable{}})
 	if err != nil {
 		t.Fatal(err)
 	}

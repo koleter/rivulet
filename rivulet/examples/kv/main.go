@@ -1,21 +1,6 @@
-// Command kv is a multi-process sharded key-value service built on the
-// replication package and its optional TCP transport.
-//
-// Each "serve" process hosts every configured shard on one physical node: it
-// is the primary for the shards assigned to it (-primaries) and a follower
-// for the shards led by other nodes, so primaries and followers interleave
-// across processes. State lives in memory by default, or in file-backed WAL
-// logs when -dir is set; a persistent log upgrades the ACK condition to
-// Durable automatically. Primaries periodically Flush pending batches
-// downstream and report errors from the transport.
-//
-// The same binary doubles as the client: put/delete/get/result data
-// operations (mutations carry an idempotency -request ID; reads accept a
-// minimum applied position) plus status, checkpoint and flush management
-// actions, all issued through the replication TCP API.
-//
-// An application assembles Options from flags; the libraries read no config.
-// See README.md in this directory for multi-process walkthroughs.
+// Command kv hosts replicated shards with automatic failure elections and
+// controlled leadership transfer. Startup primary assignments are preferences;
+// every leader must acquire the group's voting majority.
 package main
 
 import (
@@ -27,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -45,11 +31,16 @@ import (
 
 // Options is the assembled configuration for one serve process.
 type Options struct {
-	ID, Address, Directory string            // node ID, TCP listen address, WAL directory (empty = memory only)
-	Peers                  map[string]string // node ID -> replication URL of every process
-	Primaries              map[string]string // shard -> node ID that leads it
-	AckCount               int               // follower ACKs required on shards this node leads
-	TLSConfig              *tls.Config       // nil = plaintext; normally require mutual TLS
+	ID, Address, Directory                        string            // node ID, TCP listen address, WAL persistent WAL directory
+	Peers                                         map[string]string // node ID -> replication URL of every process
+	Primaries                                     map[string]string // shard -> preferred initial leader
+	AckCount                                      int               // follower ACKs required on shards this node leads
+	AckMode                                       string
+	FixedNodes, Targets                           []string
+	ReplicaSources                                bool
+	ElectionTimeout, HeartbeatInterval, RankDelay time.Duration
+	Logger                                        *slog.Logger
+	TLSConfig                                     *tls.Config // nil = plaintext; normally require mutual TLS
 }
 
 // pairs parses "k=v,k=v" into a map, rejecting empty or duplicate keys.
@@ -71,6 +62,9 @@ func pairs(s string) (map[string]string, error) {
 // serve hosts every shard on this node, starts the replication TCP server,
 // announces itself on stdout, and flushes primary batches until shutdown.
 func serve(ctx context.Context, o Options) error {
+	if o.Directory == "" {
+		return fmt.Errorf("automatic elections require -dir on every node")
+	}
 	if o.ID == "" || len(o.Primaries) == 0 {
 		return fmt.Errorf("node ID and primaries required")
 	}
@@ -111,35 +105,43 @@ func serve(ctx context.Context, o Options) error {
 		if _, ok := o.Peers[primary]; !ok {
 			return fmt.Errorf("unknown primary %s", primary)
 		}
-		var members []string
-		var peers []r.Peer
-		role := rivulet.Follower
-		policy := r.AckPolicy(r.Count(0))
-		condition := r.Condition(r.Applied{})
-		log := r.NewMemoryLog()
-		if o.Directory != "" {
-			var err error
-			log, err = r.OpenFileLog(r.FileLogOptions{Path: filepath.Join(o.Directory, hex.EncodeToString([]byte(group))+".wal")})
-			if err != nil {
-				return err
-			}
+		log, err := r.OpenFileLog(r.FileLogOptions{Path: filepath.Join(o.Directory, hex.EncodeToString([]byte(group))+".wal")})
+		if err != nil {
+			return err
 		}
-		if primary == o.ID {
-			role = rivulet.Primary
+		peers := map[string]r.ConsensusPeer{}
+		for _, id := range ids {
+			if id == o.ID {
+				continue
+			}
+			client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{o.Peers[id]}, Group: group, TLSConfig: o.TLSConfig})
+			clients = append(clients, client)
+			peers[id] = client
+		}
+		var policy r.AckPolicy
+		mode := o.AckMode
+		if mode == "" {
+			mode = "quorum"
+		}
+		switch mode {
+		case "quorum":
+			policy = r.Quorum{}
+		case "count":
 			policy = r.Count(o.AckCount)
-			if log.Persistent() {
-				condition = r.Durable{}
-			}
-			for _, id := range ids {
-				if id != o.ID {
-					members = append(members, id)
-					client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{o.Peers[id]}, Group: group, TLSConfig: o.TLSConfig})
-					clients = append(clients, client)
-					peers = append(peers, client)
-				}
-			}
+		case "all":
+			policy = r.All{}
+		case "fixed":
+			policy = r.Fixed{Nodes: o.FixedNodes, Required: o.AckCount}
+		default:
+			_ = log.Close()
+			return fmt.Errorf("unknown ACK mode %q", mode)
 		}
-		n, err := r.New(r.Options{ID: o.ID, Group: group, Epoch: 1, Role: role, LogStore: log, NewStateMachine: kv.New, Members: members, Downstream: peers, AckPolicy: policy, AckCondition: condition, Timeout: time.Second, BatchEntries: 64, BatchBytes: 1 << 20})
+		priority := 1
+		if primary == o.ID {
+			priority = 0
+		}
+		options := r.Options{ID: o.ID, Group: group, LogStore: log, NewStateMachine: kv.New, Voters: ids, Peers: peers, AckPolicy: policy, AckCondition: r.Durable{}, Timeout: time.Second, BatchEntries: 64, BatchBytes: 1 << 20, Logger: o.Logger, ReplicationTargets: o.Targets, Election: r.ElectionOptions{Priority: priority, ReplicaSources: o.ReplicaSources, ElectionTimeout: o.ElectionTimeout, HeartbeatInterval: o.HeartbeatInterval, RankDelay: o.RankDelay}}
+		n, err := r.New(options)
 		if err != nil {
 			_ = log.Close()
 			return err
@@ -170,7 +172,13 @@ func serve(ctx context.Context, o Options) error {
 			for _, n := range groups {
 				if n.Status().Role == rivulet.Primary {
 					attempt, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-					_ = n.Flush(attempt)
+					if err := n.Flush(attempt); err != nil {
+						logger := o.Logger
+						if logger == nil {
+							logger = slog.Default()
+						}
+						logger.Debug("kv.flush_failed", "node", o.ID, "group", n.Status().Group, "error", err)
+					}
 					cancel()
 				}
 			}
@@ -180,13 +188,22 @@ func serve(ctx context.Context, o Options) error {
 
 // run parses flags and dispatches to serve or one of the client actions.
 func run() error {
-	action := flag.String("action", "serve", "serve, put, delete, get, result, status, checkpoint or flush")
+	action := flag.String("action", "serve", "serve, put, delete, get, result, status, checkpoint, flush or transfer")
 	node := flag.String("node", "n1", "physical node ID")
 	listen := flag.String("listen", "127.0.0.1:7101", "server address")
-	dir := flag.String("dir", "", "data directory; empty selects nonpersistent memory")
+	dir := flag.String("dir", "", "persistent data directory; defaults to data/<node>")
 	peersText := flag.String("peers", "", "all node IDs and tcp:// or tls:// URLs; defaults to local n1")
 	primariesText := flag.String("primaries", "a=n1", "shard-to-primary assignments; every node hosts all listed shards")
-	acks := flag.Int("acks", 0, "required follower ACKs on each local primary")
+	acks := flag.Int("acks", 0, "required follower ACK count; fixed mode: 0 waits for all fixed nodes")
+	ackMode := flag.String("ack-mode", "", "count, all, fixed or quorum; defaults to quorum")
+	fixed := flag.String("ack-nodes", "", "comma-separated fixed confirmation nodes")
+	targets := flag.String("replication-targets", "", "comma-separated physical log destinations; default all")
+	replicaSources := flag.Bool("replica-sources", true, "allow leader-authorized log fetching from followers")
+	electionTimeout := flag.Duration("election-timeout", time.Second, "base failure detection/election timeout")
+	heartbeat := flag.Duration("heartbeat", 100*time.Millisecond, "consensus heartbeat interval")
+	rankDelay := flag.Duration("rank-delay", 150*time.Millisecond, "additional election delay per fresher candidate")
+	logLevel := flag.String("log-level", "info", "debug, info, warn or error")
+	urls := flag.String("urls", "", "comma-separated client seed URLs; discovers current primary before requests")
 	endpoint := flag.String("url", "", "client tcp:// or tls:// endpoint; defaults to local port 7101")
 	ca := flag.String("tls-ca", "", "trusted CA PEM file; enables TLS")
 	cert := flag.String("tls-cert", "", "node or client certificate PEM file")
@@ -198,7 +215,14 @@ func run() error {
 	key := flag.String("key", "", "KV key")
 	value := flag.String("value", "", "KV value")
 	min := flag.Uint64("min-lsn", 0, "minimum applied position for reads")
+	target := flag.String("target", "", "target node for controlled leadership transfer")
 	flag.Parse()
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(*logLevel)); err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger)
 	secure, err := loadTLS(*ca, *cert, *keyFile, *serverName, *action == "serve", *mutualTLS)
 	if err != nil {
 		return err
@@ -216,6 +240,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *action == "serve" {
+		if *dir == "" {
+			*dir = filepath.Join("data", *node)
+		}
 		peers, err := pairs(*peersText)
 		if err != nil {
 			return err
@@ -224,9 +251,13 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		return serve(ctx, Options{ID: *node, Address: *listen, Directory: *dir, Peers: peers, Primaries: primaries, AckCount: *acks, TLSConfig: secure})
+		return serve(ctx, Options{ID: *node, Address: *listen, Directory: *dir, Peers: peers, Primaries: primaries, AckCount: *acks, TLSConfig: secure, AckMode: *ackMode, FixedNodes: splitList(*fixed), Targets: splitList(*targets), ReplicaSources: *replicaSources, ElectionTimeout: *electionTimeout, HeartbeatInterval: *heartbeat, RankDelay: *rankDelay, Logger: logger})
 	}
-	client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{*endpoint}, Group: *group, TLSConfig: secure})
+	seedURLs := []string{*endpoint}
+	if *urls != "" {
+		seedURLs = splitList(*urls)
+	}
+	client := tcptransport.NewClient(tcptransport.ClientOptions{URLs: seedURLs, Group: *group, TLSConfig: secure, DiscoverLeader: true})
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -255,6 +286,14 @@ func run() error {
 			return errors.New(decoded.Error)
 		}
 		output = decoded
+	case "transfer":
+		if *target == "" {
+			return fmt.Errorf("transfer target required")
+		}
+		if err := client.TransferLeadership(ctx, *target); err != nil {
+			return err
+		}
+		output = struct{ Primary string }{*target}
 	case "status":
 		s, err := client.Status(ctx)
 		if err != nil {
@@ -275,6 +314,17 @@ func run() error {
 		return fmt.Errorf("unknown action %s", *action)
 	}
 	return json.NewEncoder(os.Stdout).Encode(output)
+}
+
+func splitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
 }
 
 // loadTLS enables certificate verification with an explicit CA. Servers use

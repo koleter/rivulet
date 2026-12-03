@@ -23,7 +23,7 @@ func makeNode(t *testing.T, o r.Options) *r.Node {
 		o.Store = r.NewMemoryStore()
 	}
 	o.NewStateMachine = counter.New
-	n, err := r.New(o)
+	n, err := r.OpenStorageForTest(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestTimeoutAndExplicitDegradation(t *testing.T) {
 			}
 		}
 	}
-	if _, err := r.New(r.Options{ID: "p", Group: "counter", Epoch: 1, Role: rivulet.Primary, Store: r.NewMemoryStore(), NewStateMachine: counter.New, AckCondition: r.Durable{}}); err == nil {
+	if _, err := r.OpenStorageForTest(r.Options{ID: "p", Group: "counter", Epoch: 1, Role: rivulet.Primary, Store: r.NewMemoryStore(), NewStateMachine: counter.New, AckCondition: r.Durable{}}); err == nil {
 		t.Fatal("memory advertised durability")
 	}
 }

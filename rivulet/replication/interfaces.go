@@ -31,6 +31,9 @@ type DisposableStateMachine interface{ Discard() error }
 // applyEntry applies one entry, preferring the positioned variant that can see
 // the entry's log position.
 func applyEntry(m StateMachine, e Entry) ([]byte, error) {
+	if e.Noop {
+		return nil, nil
+	}
 	if p, ok := m.(PositionedStateMachine); ok {
 		return p.ApplyEntry(e)
 	}

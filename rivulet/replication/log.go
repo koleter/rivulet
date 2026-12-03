@@ -23,6 +23,9 @@ type LogMetadata struct {
 	Maintenance                                                             MaintenanceState
 	ID, Group                                                               string
 	Epoch                                                                   uint64
+	TransferTarget, TransferDigest                                          string `json:",omitempty"`
+	TransferEpoch, TransferIndex                                            uint64 `json:",omitempty"`
+	ConsensusConfig, VotedFor                                               string `json:",omitempty"`
 	Role                                                                    rivulet.Role
 	Commit                                                                  uint64
 	RejoinID                                                                string `json:",omitempty"`
@@ -87,7 +90,7 @@ func ValidateLogState(s LogState) error {
 func validateEntries(entries []Entry, index uint64, previous string, epoch uint64) error {
 	for _, e := range entries {
 		index++
-		if e.LSN != index || e.Epoch == 0 || e.Epoch > epoch || e.Previous != previous || e.Digest != entryDigest(e) {
+		if ((e.Noop && len(e.Data) != 0) || (e.TransferTarget != "" && !e.Noop)) || e.LSN != index || e.Epoch == 0 || e.Epoch > epoch || e.Previous != previous || e.Digest != entryDigest(e) {
 			return fmt.Errorf("%w: entry at %d", ErrCorruptLog, index)
 		}
 		previous = e.Digest

@@ -69,7 +69,7 @@ func (m *largeStreamMachine) ReadSnapshot(reader io.Reader) error {
 func archiveNode(t *testing.T, id string, role rivulet.Role, epoch uint64, operation string, size int64) *r.Node {
 	t.Helper()
 	log := segmented(t, filepath.Join(t.TempDir(), id))
-	n, err := r.New(r.Options{ID: id, Group: "g", Role: role, Epoch: epoch, RejoinID: operation, LogStore: log, NewStateMachine: func() r.StateMachine { return &largeStreamMachine{size: size} }})
+	n, err := r.OpenStorageForTest(r.Options{ID: id, Group: "g", Role: role, Epoch: epoch, RejoinID: operation, LogStore: log, NewStateMachine: func() r.StateMachine { return &largeStreamMachine{size: size} }})
 	if err != nil {
 		t.Fatal(err)
 	}

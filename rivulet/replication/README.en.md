@@ -1,84 +1,53 @@
-# replication: optional primary/replica replication within the cluster module
+# replication: automatic elections and controlled leadership transfer
 
 [中文](README.md) | [English](README.en.md)
 
-Maintenance is a durable quarantine role for surviving replicas restarting during a persisted switch. Inject rivulet.SwitchTicket through Options.SwitchRecovery; local committed evidence, roles, and old/new epochs must match, and empty storage cannot impersonate a survivor. Business reads/writes, ordinary replication, and ACKs remain disabled after role changes. Status.ControlRole/ControlReady/SwitchID expose control evidence. Call ReleaseSwitch only after verifying publication. Framework administration RPC checks LastSwitch; direct package users must perform this check themselves. The standalone tcptransport does not yet expose release RPC; use the Go API or an application Transport.
+Every `replication.New` starts failure detection and elections. There is no automatic/manual mode switch. A failed primary is replaced when a voting majority can communicate; an operator or external controller can initiate a planned handoff through `TransferLeadership`.
 
-Import `github.com/koleter/rivulet/replication`; this package shares rivulet's go.mod and version. It supports one primary with one or multiple replicas and direct/cascading replication without Raft. The cluster controller and application supply authority and fencing.
+## Group configuration
 
-## Interfaces and implementations
-
-- `StateMachine`: Apply, Query, Snapshot, and Restore operate on application bytes without tying replication to a database model.
-- `LogStore`: Load, Read, Append, SaveMetadata, TruncateSuffix, Sync, Install, Persistent, and Close.
-- `IndexedLogStore`: adds Head for indexed replay/reads without a whole-log Load; implemented by segmented logs and the default framework engine adapter.
-- `NewMemoryLog()`: nonpersistent storage. `OpenFileLog(FileLogOptions{Path: ...})`: persistent file logging.
-- `AckPolicy`: Count(0/1/N), All, and Priority. `Condition`: Received, Durable, and Applied.
-- `TimeoutPolicy`: Wait, ReturnUnknown, and Degrade; explicitly degraded results carry Degraded.
-- `Topology`: Direct and Cascading. Each group has its own role, epoch, log, and state machine.
-
-All assembly uses Options/interfaces, with no application configuration files. Role, Status, and StateStore are shared with the root rivulet package. Node directly implements rivulet.Target.
+Configure the same `Options.Voters` on all members, including themselves, and `Options.Peers` for the other members. Node and tcptransport.Client implement ConsensusPeer. Each member requires its own persistent incremental LogStore. A standalone node without Voters/Peers defaults to itself as the only voter; multi-node groups require explicit membership. Zero Epoch starts at 1. Startup Role never grants authority, and restarted primaries begin as followers.
 
 ```go
-log, err := replication.OpenSegmentedLog(replication.SegmentedLogOptions{Path: "/data/group-a-log", SegmentBytes: 16 << 20})
-if err != nil { return err }
 node, err := replication.New(replication.Options{
-    ID: "p", Group: "a", Epoch: 1, Role: rivulet.Primary,
-    LogStore: log, NewStateMachine: newBusinessMachine,
-    Members: []string{"f"}, Downstream: []replication.Peer{follower},
-    AckPolicy: replication.Count(1), AckCondition: replication.Durable{},
-    BatchEntries: 128, BatchBytes: 4 << 20,
+    ID: "n1", Group: "orders", LogStore: durableLog,
+    NewStateMachine: newBusinessMachine,
+    Voters: []string{"n1", "n2", "n3"},
+    Peers: map[string]replication.ConsensusPeer{"n2": n2Client, "n3": n3Client},
+    AckPolicy: replication.Quorum{},
+    Election: replication.ElectionOptions{ReplicaSources: true},
 })
-if err != nil { _ = log.Close(); return err }
-defer node.Close()
 ```
 
-The application supplies newBusinessMachine and follower. Each node/shard exclusively owns its LogStore. Node takes ownership after successful New; callers close it on failure. File paths require a single owning process; the library supplies no cross-process lock. Root MemoryStore/FileStore still store control metadata and remain available for the legacy image path.
+ElectionOptions only tunes timeouts, log-rank delays, priority and replica sources; its zero value still starts elections. New owns the log after success; on error the caller closes it. Close cancels and joins background work. StateMachine Apply must be deterministic and free of non-repeatable external effects; Query is read-only, and canonical snapshots include application state and idempotency results.
 
-## Incremental replication and recovery
+## Automatic and requested transitions
 
-Each attempt probes the receiver's actual position and digest, then sends missing entries bounded by BatchEntries/BatchBytes. Commit boundaries advance with each batch; an up-to-date receiver gets only the boundary. Cascading nodes probe their own downstream receivers rather than forwarding upstream deltas. One valid command may exceed BatchBytes; MaxPayload limits command size.
+Candidates rank durable `(LastLogEpoch, LastLogIndex)`, including checkpoint anchors, then configured Priority and random jitter. Current campaign epoch is not log freshness. Pre-votes, persisted terms/votes, one vote per term and log eligibility protect elections. Loss of quorum prevents successful writes and linearizable reads; the former leader steps down.
 
-Status exposes Received, Durable, Committed, Applied, and Checkpoint; Last remains an alias for Received. After a storage failure, Durable/Committed report only the last successful persistence barrier and Available is false. The in-memory Applied position may temporarily be ahead and must not be used as failover evidence. Durable acknowledgments require persistent logs and a saved commit boundary. Applied alone does not promise power-loss durability.
+An operator or controller calls `node.TransferLeadership(ctx, "n2")`, or the corresponding TCP Client method, on the current primary. It drains new local proposals, commits a target-bound intent, catches up the target and asks it to win the next term. Voters independently check the committed intent before bypassing the healthy-leader pre-vote delay. The target must commit its current-term barrier and confirm a fresh majority. Internal no-op/transfer entries never reach application Apply. Direct ChangeRole cannot assign group authority.
 
-The file log appends versioned records with length checks and checksums; Sync calls fsync. Recovery removes a physically incomplete final record. A complete record with a bad checksum returns ErrCorruptLog and is never skipped. Storage failures stop the node until it is reopened for recovery. Read uses half-open ranges and returns ErrCompacted for collected positions.
+Failure detection continues throughout. A failed/canceled transfer never permanently disables elections; a still-legitimate primary can resume work. A lost response may mean the transfer succeeded: inspect Status and retry against the discovered primary. Requesting transfer to the already-current primary is idempotent.
 
-Apply must be deterministic and have no external side effects that cannot safely be repeated. Encode ordinary business rejections in results; an Apply error is a replica failure. Query must be read-only. Snapshot must be canonical and cover all state, including idempotency results, locks, PREPARE state, and commit decisions.
+## Replication and acknowledgement
 
-## Snapshots and safe collection
+Quorum commitment is the safety floor. V voters need `floor(V/2)+1` durable copies including the leader once: 3/4/5 voters require 1/2/2 follower copies. Offline members do not lower the denominator. Only current-term entries commit directly by counting copies; a new leader appends a no-op barrier before serving linearizable reads.
 
-`Node.Checkpoint(ctx)` requires all configured descendants to confirm application through the current commit position. It then atomically persists the full checkpoint plus the uncommitted suffix before collecting earlier logs. Timeout degradation does not apply; an offline member blocks collection. When downstream peers exist, Members must name all descendant IDs.
+- Quorum is the default acknowledgement policy.
+- Count(N) additionally waits for N followers; All waits for all.
+- Fixed{Nodes: ids, Required: N} waits for N from the named set; zero means all. The named local durable node counts once.
+- ReplicationTargets restricts physical log destinations, independently of ACK selection. It must cover a majority for every possible leader and satisfy extra ACK requirements. Control messages still reach all voters.
 
-An empty replica behind the collected position bootstraps from a snapshot and then catches up incrementally. A nonempty replica is not automatically overwritten if its committed prefix cannot be proven consistent with the snapshot. Restoring an older backup requires the application to fence the former instance and explicitly arrange recovery. Do not hide divergence by deleting data.
+Policies never weaken quorum commitment, durable confirmation or silently degrade on timeout. Query/Read require the primary, its committed term barrier and a fresh quorum round; followers return NotPrimary. Unknown writes return InDoubt and must be resolved using the original application request ID.
 
-This collects replication logs. Applications separately manage version history, idempotency results, and database-object garbage collection. Checkpoint is explicit by default. Set CheckpointEntries and schedule Node.Maintain for threshold-based collection. MaxLogEntries rejects new primary appends until a safe checkpoint frees space; offline members still block GC. RecoveryBudget limits entries, payload bytes, and cooperative replay time. Node.Resources exposes cache and replay counters.
+With ReplicaSources, lagging members fetch bytes from caught-up replicas with leader fallback. Each entry must match current-leader index/term/digest references and the local prefix; sources cannot authorize commits. FetchEntries never recursively fetches. Batches are bounded by 4096 entries and 32 MiB of payload. Outgoing batch limits may differ between members; payload and transport frame limits must be compatible.
 
-## Returning replicas
+Committed checkpoints compact locally; lagging members install checksummed consensus snapshots using raw TCP uploads. Delayed snapshots retain matching acknowledged suffixes. Non-streaming machines still materialize their state. CheckpointEntries/Maintain, MaxLogEntries, RecoveryBudget and Resources provide retention and replay controls. Online voter reconfiguration and direct conversion of nonempty legacy logs are not supported; changing Voters cannot reopen the same WAL.
 
-Recovering is a durable quarantine role created with Options.Role=Recovering, RejoinID, and LogStore. It rejects ordinary reads/writes, Sync/ACK, and ChangeRole. Recovery uses RejoinAnchor, RecoverySnapshot, InstallRejoin, and ActivateRejoin. The framework creates this state from a fenced management ticket rather than reopening old Primary Options.
+## Transport, logs and examples
 
-The source proves the target's committed anchor in the same group/epoch; the target independently validates source, committed prefix, and snapshot. Unprovable or divergent committed prefixes are never overwritten. Only uncommitted tails can be safely replaced. Recovery snapshots do not require ordinary follower confirmation, so strict one-primary/one-replica deployments can recover while the replica is missing.
+Internal peer clients identify one endpoint. Business clients may use seed URLs with DiscoverLeader to inspect statuses before sending an operation once. Network failures/InDoubt never replay writes. Use trusted/authenticated member endpoints, mTLS and identity authorization across hosts; Byzantine voters are outside the protocol model.
 
-Activation permits only a follower in the same epoch, bound to an operation ID, position, and digest. Durable activation evidence survives lost management replies, log collection, and node restarts. rivulet.RejoinController manages stages; applications inject startup/transfer through RejoinBackend. Independent tcptransport recovery RPC requires AllowRejoin; the framework uses AllowAdministration.
+Options.Logger defaults to slog.Default. Info records votes, elections, roles, sources, snapshots and leadership.transfer_* events; Debug records batches, positions and commits; Warn/Error records failures. Command payloads and values are never logged.
 
-## Reads, unknown outcomes, and failover
-
-Execute writes to a primary, Query queries a primary, Read supports replicas with a minimum applied position, and Flush drives asynchronous catch-up. A timeout may follow a commit; reuse the same idempotency ID for lookup or retry. A currently missing result does not rule out a later commit.
-
-Failover requires actual fencing, commit evidence, and exclusive authority. ACK counts do not elect a primary. With one primary and one replica, losing a node blocks writes if one replica acknowledgment remains required. Weaker policies must be explicitly configured; guarantees do not degrade automatically.
-
-## Examples, compatibility, and scope
-
-Run from rivulet:
-
-```sh
-go run ./examples/counter
-go test -race ./...
-```
-
-The [multiprocess KV example](../examples/kv/README.en.md) demonstrates interleaved shard roles, file/memory logs, result lookup, checkpointing, and process restart.
-
-The LogStore path uses v3 checkpoint images and can read/import legacy v2 images once. The old Store path remains available. The framework defaults to an engine adapter that stores individual records. Older v1 data still requires explicit migration. Old binaries cannot read v3; mixed-version rolling upgrades are not guaranteed.
-
-Legacy OpenFileLog uses version 1, retains its suffix in memory, and replaces the file at checkpoint. OpenSegmentedLog uses a private directory with segment files, disk offset indexes, and a version 1 atomic manifest; Node keeps a bounded entry cache. Small segment descriptors grow with retained segment count. Applications supply cross-process authority arbitration. tcptransport supports native TCP and TLS/mTLS, with a default 32 MiB JSON frame limit. StreamMachine/StreamLogStore/CheckpointPeer and Probe.Streaming support raw chunked checkpoints and follower bootstrap; recovery archives also support streaming and bandwidth limits. The HTTP transport has been removed; see the [transport guide](tcptransport/README.en.md) for migration and limits. Durability depends on the actual storage and its fsync/atomic-replacement contract. No Raft protocol is used.
-
-See [resource control interfaces](resources.go) and the [segmented log](segmented.go) for budgets, caching and collection. Run `go run ./examples/segmented` from rivulet for an executable example.
+See the [KV example](../examples/kv/README.en.md), [TCP transport](tcptransport/README.en.md) and [resource controls](resources.go). Run `go test -race ./...`, `go vet ./...`, `go run ./examples/counter` and `go run ./examples/segmented` from the module root.

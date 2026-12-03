@@ -33,7 +33,7 @@ func TestKVProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = serve(context.Background(), Options{ID: os.Getenv("DBPLAN_KV_ID"), Address: os.Getenv("DBPLAN_KV_ADDRESS"), Directory: os.Getenv("DBPLAN_KV_DIR"), Peers: peers, Primaries: map[string]string{"a": "n1", "b": "n2", "c": "n3"}, AckCount: 1, TLSConfig: secure})
+	err = serve(context.Background(), Options{ID: os.Getenv("DBPLAN_KV_ID"), Address: os.Getenv("DBPLAN_KV_ADDRESS"), Directory: os.Getenv("DBPLAN_KV_DIR"), Peers: peers, Primaries: map[string]string{"a": "n1", "b": "n2", "c": "n3"}, AckCount: 1, TLSConfig: secure, ReplicaSources: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,10 +41,10 @@ func TestKVProcessHelper(t *testing.T) {
 
 // TestIndependentKVProcessesKillRestartAndInterleavedShards launches three
 // real KV processes hosting three interleaved shards, then verifies:
-// checkpoint log collection is blocked while a replica is offline, the
+// committed checkpoints can advance while a replica is offline, the
 // restarted replica catches up and answers reads, all state survives a full
 // kill-and-restart cycle, idempotency evidence survives restarts, and a
-// follower never spontaneously accepts primary writes.
+// surviving voters automatically restore primary writes after a failure.
 func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -107,8 +107,13 @@ func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 		delete(children, id)
 	}
 	client := func(id, group string) *tcptransport.Client {
-		c := tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{"tcp://" + addresses[id]}, Group: group})
+		seeds := []string{}
+		for _, node := range ids {
+			seeds = append(seeds, "tcp://"+addresses[node])
+		}
+		c := tcptransport.NewClient(tcptransport.ClientOptions{URLs: seeds, Group: group, DiscoverLeader: true})
 		t.Cleanup(func() { _ = c.Close() })
+		waitProcessPrimary(t, ctx, c)
 		return c
 	}
 	write := func(id, group, request, value string) {
@@ -145,8 +150,8 @@ func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 	}
 	kill("n3")
 	write("n1", "a", "while-replica-offline", "new-a")
-	if err := client("n1", "a").Checkpoint(ctx); err == nil {
-		t.Fatal("offline member did not block log collection")
+	if err := client("n1", "a").Checkpoint(ctx); err != nil {
+		t.Fatal("committed checkpoint was blocked by offline voter", err)
 	}
 	start("n3")
 	if err := client("n1", "a").Flush(ctx); err != nil {
@@ -182,10 +187,8 @@ func TestIndependentKVProcessesKillRestartAndInterleavedShards(t *testing.T) {
 		t.Fatal("idempotency evidence lost", got, err)
 	}
 	kill("n1")
-	b, _ = json.Marshal(kv.Command{ID: "no-election", Op: "put", Key: "key", Value: "bad"})
-	if _, err = client("n2", "a").Execute(ctx, b); err == nil {
-		t.Fatal("follower spontaneously accepted primary write")
-	}
+	write("n2", "a", "automatic-failover", "recovered-a")
+	read("n2", "a", "recovered-a", 0)
 }
 
 // Exercise the actual multi-process example independently of platform-specific
@@ -238,7 +241,7 @@ func TestKVProcessesTCPAndMTLS(t *testing.T) {
 				}
 				_ = listeners[id].Close()
 				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestKVProcessHelper$")
-				cmd.Env = append(os.Environ(), "DBPLAN_KV_CHILD=1", "DBPLAN_KV_ID="+id, "DBPLAN_KV_ADDRESS="+addresses[id], "DBPLAN_KV_PEERS="+peers, "DBPLAN_KV_DIR=", "DBPLAN_KV_TLS_CA="+caFile, "DBPLAN_KV_TLS_CERT="+certFile, "DBPLAN_KV_TLS_KEY="+keyFile)
+				cmd.Env = append(os.Environ(), "DBPLAN_KV_CHILD=1", "DBPLAN_KV_ID="+id, "DBPLAN_KV_ADDRESS="+addresses[id], "DBPLAN_KV_PEERS="+peers, "DBPLAN_KV_DIR="+filepath.Join(dir, id), "DBPLAN_KV_TLS_CA="+caFile, "DBPLAN_KV_TLS_CERT="+certFile, "DBPLAN_KV_TLS_KEY="+keyFile)
 				stdout, err := cmd.StdoutPipe()
 				if err != nil {
 					t.Fatal(err)
@@ -260,12 +263,17 @@ func TestKVProcessesTCPAndMTLS(t *testing.T) {
 				}
 			}
 			client := func(id, group string) *tcptransport.Client {
-				o := tcptransport.ClientOptions{URLs: []string{scheme + addresses[id]}, Group: group}
+				seeds := []string{}
+				for _, node := range ids {
+					seeds = append(seeds, scheme+addresses[node])
+				}
+				o := tcptransport.ClientOptions{URLs: seeds, Group: group, DiscoverLeader: true}
 				if encrypted {
 					o.TLSConfig = authority.Client(t, true)
 				}
 				c := tcptransport.NewClient(o)
 				t.Cleanup(func() { _ = c.Close() })
+				waitProcessPrimary(t, ctx, c)
 				return c
 			}
 			for i, group := range []string{"a", "b", "c"} {
@@ -320,6 +328,21 @@ func TestLoadTLSValidation(t *testing.T) {
 	} {
 		if _, err := loadTLS(test.ca, test.cert, test.key, test.name, test.serving, true); err == nil {
 			t.Fatal("bad TLS configuration accepted", test)
+		}
+	}
+}
+
+func waitProcessPrimary(t *testing.T, ctx context.Context, c *tcptransport.Client) {
+	t.Helper()
+	query, _ := json.Marshal(kv.Command{Op: "get", Key: "__readiness__"})
+	for {
+		if _, err := c.Query(ctx, query); err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("primary not ready", ctx.Err())
+		case <-time.After(30 * time.Millisecond):
 		}
 	}
 }
