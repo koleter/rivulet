@@ -3,7 +3,6 @@ package tcpwire
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -160,7 +159,7 @@ func (s *Server) serve(conn net.Conn) {
 			return
 		}
 		var req Request
-		if err := readJSON(conn, &req, s.o.MaxFrameBytes); err != nil {
+		if err := readMessage(conn, &req, s.o.MaxFrameBytes); err != nil {
 			return
 		}
 		if req.Size < 0 || req.Size > s.o.MaxStreamBytes || (req.Upload && !req.Streaming) || (!req.Upload && req.Size != 0) {
@@ -192,12 +191,12 @@ func (s *Server) respond(conn net.Conn, value any, err error) error {
 		out.Error = coded
 	} else {
 		var encodeErr error
-		out.Data, encodeErr = json.Marshal(value)
+		out.Data, encodeErr = encode(value, s.o.MaxFrameBytes)
 		if encodeErr != nil {
 			return encodeErr
 		}
 	}
-	return writeJSON(conn, out, s.o.MaxFrameBytes)
+	return writeMessage(conn, out, s.o.MaxFrameBytes)
 }
 
 func (s *Server) handle(ctx context.Context, conn net.Conn, req Request) error {
@@ -239,11 +238,11 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, req Request) error {
 	if !req.Streaming || req.Upload || reply.Size < 0 || reply.Size > s.o.MaxStreamBytes {
 		return s.respond(conn, nil, fmt.Errorf("invalid or oversized TCP response stream"))
 	}
-	b, err := json.Marshal(reply.Value)
+	b, err := encode(reply.Value, s.o.MaxFrameBytes)
 	if err != nil {
 		return err
 	}
-	if err = writeJSON(conn, response{Data: b, Stream: true, Size: reply.Size}, s.o.MaxFrameBytes); err != nil {
+	if err = writeMessage(conn, response{Data: b, Stream: true, Size: reply.Size}, s.o.MaxFrameBytes); err != nil {
 		return err
 	}
 	return writeStream(conn, reply.Stream, reply.Size)

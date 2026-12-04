@@ -47,6 +47,12 @@ func TestReadOnlyTopologyTCPAndMTLS(t *testing.T) {
 			if err = wire.Call(context.Background(), s.URL(), "", "compare-and-swap", initial, nil); err == nil {
 				t.Fatal("management writes exposed over network")
 			}
+			if err = wire.Call(context.Background(), s.URL(), "", "snapshot", []byte("unexpected parameters"), nil); err == nil {
+				t.Fatal("snapshot accepted malformed parameters")
+			}
+			if _, err = c.Snapshot(context.Background()); err != nil {
+				t.Fatal("malformed request affected topology service", err)
+			}
 		})
 	}
 }

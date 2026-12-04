@@ -39,6 +39,10 @@ func Start(o ServerOptions) (*Server, error) {
 		if req.Method != "snapshot" || req.Group != "" || req.Upload || req.Streaming {
 			return nil, &tcpwire.Error{Code: "invalid", Message: "only topology snapshot is supported"}
 		}
+		var input *struct{}
+		if err := tcpwire.Decode(req.Data, &input); err != nil {
+			return nil, &tcpwire.Error{Code: "invalid", Message: err.Error()}
+		}
 		return func(_ io.Reader) (tcpwire.Reply, error) {
 			topology, err := o.Provider.Snapshot(ctx)
 			if err == nil {

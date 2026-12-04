@@ -41,7 +41,7 @@ type ConsensusPeer interface {
 	RequestLeadership(context.Context, LeadershipTransfer) error
 }
 
-// ConsensusSnapshotStreamer keeps snapshot bytes outside the JSON frame.
+// ConsensusSnapshotStreamer keeps snapshot bytes outside the RPC frame.
 // Implementations still enforce stream budgets and preserve snapshot checksums.
 type ConsensusSnapshotStreamer interface {
 	InstallConsensusSnapshotStream(context.Context, ConsensusSnapshot, io.Reader) (AppendReply, error)

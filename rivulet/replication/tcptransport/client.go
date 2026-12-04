@@ -34,7 +34,7 @@ type Client struct {
 }
 
 // NewClient defaults to 3s RPCs, 5m streams, 15s idle reuse, four connections,
-// 32 MiB JSON frames and 1 GiB raw streams. Configuration errors fail requests.
+// 32 MiB binary frames and 1 GiB raw streams. Configuration errors fail requests.
 func NewClient(o ClientOptions) *Client {
 	o.URLs = append([]string(nil), o.URLs...)
 	return &Client{options: o, wire: tcpwire.NewClient(tcpwire.ClientOptions{TLSConfig: o.TLSConfig, Timeout: o.Timeout, StreamTimeout: o.StreamTimeout, IdleTimeout: o.IdleTimeout, MaxFrameBytes: o.MaxFrameBytes, MaxConnections: o.MaxConnections, MaxStreamBytes: o.MaxStreamBytes})}

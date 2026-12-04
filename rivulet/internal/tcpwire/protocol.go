@@ -3,15 +3,13 @@
 package tcpwire
 
 import (
-	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 )
 
 const (
-	wireVersion           = "RVT2"
+	wireVersion           = "RVT1"
 	DefaultMaxFrameBytes  = 32 << 20
 	DefaultMaxStreamBytes = 1 << 30
 	chunkSize             = 64 << 10
@@ -24,20 +22,20 @@ func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
 type Request struct {
 	Group, Method     string
-	Data              json.RawMessage
+	Data              []byte
 	Upload, Streaming bool
 	Size              int64
 }
 
 type response struct {
-	Data   json.RawMessage
+	Data   []byte
 	Error  *Error
 	Stream bool
 	Size   int64
 }
 
 // Each frame has a four-byte magic/version and a network-order length. A zero
-// length terminates a raw stream; it is never a valid JSON message.
+// length terminates a raw stream; RPC envelopes are always nonempty.
 func writeFrame(w io.Writer, b []byte, limit int) error {
 	if len(b) > limit {
 		return fmt.Errorf("TCP frame exceeds %d bytes", limit)
@@ -82,34 +80,20 @@ func readFrame(r io.Reader, limit int) ([]byte, error) {
 	return b, err
 }
 
-func writeJSON(w io.Writer, v any, limit int) error {
-	b, err := json.Marshal(v)
+func writeMessage(w io.Writer, v any, limit int) error {
+	b, err := encode(v, limit)
 	if err != nil {
 		return err
 	}
 	return writeFrame(w, b, limit)
 }
 
-func readJSON(r io.Reader, v any, limit int) error {
+func readMessage(r io.Reader, v any, limit int) error {
 	b, err := readFrame(r, limit)
 	if err != nil {
 		return err
 	}
 	return Decode(b, v)
-}
-
-// Decode accepts exactly one JSON value, rejecting unknown fields.
-func Decode(b []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return fmt.Errorf("one JSON value required")
-	}
-	return nil
 }
 
 type chunkReader struct {

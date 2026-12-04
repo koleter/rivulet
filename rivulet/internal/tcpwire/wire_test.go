@@ -69,7 +69,7 @@ func TestFramingRejectsVersionOversizeAndTruncation(t *testing.T) {
 		name  string
 		frame []byte
 	}{
-		{"version", append([]byte("RVT1"), valid[4:]...)},
+		{"version", append([]byte("BAD!"), valid[4:]...)},
 		{"header", valid[:7]}, {"body", valid[:len(valid)-1]},
 		{"oversize", append([]byte(wireVersion), 0x7f, 0xff, 0xff, 0xff)},
 	} {
@@ -549,7 +549,7 @@ func TestTLSAndMutualAuthentication(t *testing.T) {
 
 func TestProtocolFailuresAndServerLimits(t *testing.T) {
 	s := testServer(t, ServerOptions{MaxFrameBytes: 1024, MaxConnections: 1, HandshakeTimeout: 20 * time.Millisecond})
-	for _, magic := range []string{"RVT1", wireVersion} {
+	for _, magic := range []string{"BAD!", wireVersion} {
 		conn, err := net.Dial("tcp", s.listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)

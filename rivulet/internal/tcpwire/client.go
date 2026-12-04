@@ -3,7 +3,6 @@ package tcpwire
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -251,7 +250,7 @@ func (c *Client) exchange(ctx context.Context, base, group, method string, input
 	if size < 0 || size > c.o.MaxStreamBytes {
 		return nil, fmt.Errorf("TCP stream exceeds configured size limit")
 	}
-	data, err := json.Marshal(input)
+	data, err := encode(input, c.o.MaxFrameBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -270,13 +269,13 @@ func (c *Client) exchange(ctx context.Context, base, group, method string, input
 		}
 	}()
 	req := Request{Group: group, Method: method, Data: data, Upload: upload != nil, Streaming: streaming, Size: size}
-	if err = writeJSON(s.conn, req, c.o.MaxFrameBytes); err != nil {
+	if err = writeMessage(s.conn, req, c.o.MaxFrameBytes); err != nil {
 		return nil, err
 	}
 	var reply response
 	if upload != nil {
 		// Preflight avoids sending an archive to an unknown/disabled endpoint.
-		if err = readJSON(s.conn, &reply, c.o.MaxFrameBytes); err != nil {
+		if err = readMessage(s.conn, &reply, c.o.MaxFrameBytes); err != nil {
 			return nil, err
 		}
 		if reply.Error != nil {
@@ -287,7 +286,7 @@ func (c *Client) exchange(ctx context.Context, base, group, method string, input
 			return nil, err
 		}
 	}
-	if err = readJSON(s.conn, &reply, c.o.MaxFrameBytes); err != nil {
+	if err = readMessage(s.conn, &reply, c.o.MaxFrameBytes); err != nil {
 		return nil, err
 	}
 	if reply.Error != nil {
