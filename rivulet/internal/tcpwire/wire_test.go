@@ -69,9 +69,9 @@ func TestFramingRejectsVersionOversizeAndTruncation(t *testing.T) {
 		name  string
 		frame []byte
 	}{
-		{"version", append([]byte("RVT2"), valid[4:]...)},
+		{"version", append([]byte("RVT1"), valid[4:]...)},
 		{"header", valid[:7]}, {"body", valid[:len(valid)-1]},
-		{"oversize", append([]byte("RVT1"), 0x7f, 0xff, 0xff, 0xff)},
+		{"oversize", append([]byte(wireVersion), 0x7f, 0xff, 0xff, 0xff)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := readFrame(bytes.NewReader(test.frame), 100); err == nil {
@@ -261,6 +261,120 @@ func TestCloseInterruptsTLSHandshakeAndServerRequests(t *testing.T) {
 	})
 }
 
+func timeoutTestExchange(ctx context.Context, c *Client, endpoint, method string) error {
+	switch method {
+	case "upload":
+		return c.Upload(ctx, endpoint, "g", method, nil, nil, strings.NewReader("x"), 1)
+	case "download":
+		reader, err := c.Download(ctx, endpoint, "g", method, nil, nil)
+		if err == nil {
+			_ = reader.Close()
+		}
+		return err
+	default:
+		return c.Call(ctx, endpoint, "g", method, nil, nil)
+	}
+}
+
+func TestClientCancellationDoesNotShortenServerDeadline(t *testing.T) {
+	for _, method := range []string{"call", "upload", "download"} {
+		t.Run(method, func(t *testing.T) {
+			started := make(chan context.Context, 1)
+			finished := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			s := testServer(t, ServerOptions{
+				RequestTimeout: 10 * time.Second, StreamTimeout: 20 * time.Second,
+				Handler: func(ctx context.Context, _ Request) (Operation, error) {
+					return func(io.Reader) (Reply, error) {
+						defer close(finished)
+						started <- ctx
+						select {
+						case <-ctx.Done():
+							return Reply{}, ctx.Err()
+						case <-release:
+							if method == "download" {
+								return Reply{Stream: io.NopCloser(strings.NewReader("x")), Size: 1}, nil
+							}
+							return Reply{}, nil
+						}
+					}, nil
+				},
+			})
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			c := NewClient(ClientOptions{Timeout: time.Second, StreamTimeout: time.Second})
+			defer c.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- timeoutTestExchange(ctx, c, s.URL(), method) }()
+			var serverCtx context.Context
+			select {
+			case serverCtx = <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("server did not start operation")
+			}
+			deadline, ok := serverCtx.Deadline()
+			minimum := 5 * time.Second
+			if method != "call" {
+				minimum = 15 * time.Second
+			}
+			if !ok || time.Until(deadline) < minimum {
+				t.Fatal("client shortened the server's local deadline", deadline)
+			}
+			cancel()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal("client cancellation did not interrupt the exchange", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("client cancellation blocked")
+			}
+			if err := serverCtx.Err(); err != nil {
+				t.Fatal("client cancellation canceled server processing", err)
+			}
+			once.Do(func() { close(release) })
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("server operation did not complete")
+			}
+		})
+	}
+}
+
+func TestServerEnforcesItsOwnRequestAndStreamTimeouts(t *testing.T) {
+	for _, method := range []string{"call", "upload", "download"} {
+		t.Run(method, func(t *testing.T) {
+			result := make(chan error, 1)
+			s := testServer(t, ServerOptions{
+				RequestTimeout: 30 * time.Millisecond, StreamTimeout: 60 * time.Millisecond,
+				Handler: func(ctx context.Context, _ Request) (Operation, error) {
+					return func(io.Reader) (Reply, error) {
+						<-ctx.Done()
+						result <- ctx.Err()
+						return Reply{}, ctx.Err()
+					}, nil
+				},
+			})
+			c := NewClient(ClientOptions{Timeout: 2 * time.Second, StreamTimeout: 2 * time.Second})
+			defer c.Close()
+			if err := timeoutTestExchange(context.Background(), c, s.URL(), method); err == nil {
+				t.Fatal("operation succeeded after server timeout")
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal("server did not expire its own operation", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("server operation did not time out")
+			}
+		})
+	}
+}
+
 func TestPoolEvictsIdleConnectionsAcrossEndpoints(t *testing.T) {
 	a, b := testServer(t, ServerOptions{}), testServer(t, ServerOptions{})
 	c := NewClient(ClientOptions{MaxConnections: 1})
@@ -435,7 +549,7 @@ func TestTLSAndMutualAuthentication(t *testing.T) {
 
 func TestProtocolFailuresAndServerLimits(t *testing.T) {
 	s := testServer(t, ServerOptions{MaxFrameBytes: 1024, MaxConnections: 1, HandshakeTimeout: 20 * time.Millisecond})
-	for _, magic := range []string{"RVT2", "RVT1"} {
+	for _, magic := range []string{"RVT1", wireVersion} {
 		conn, err := net.Dial("tcp", s.listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)

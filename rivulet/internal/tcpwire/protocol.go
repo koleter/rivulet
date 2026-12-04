@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	wireVersion           = "RVT2"
 	DefaultMaxFrameBytes  = 32 << 20
 	DefaultMaxStreamBytes = 1 << 30
 	chunkSize             = 64 << 10
@@ -23,7 +24,6 @@ func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
 type Request struct {
 	Group, Method     string
-	TimeoutNanos      int64 // relative budget, independent of server clock skew
 	Data              json.RawMessage
 	Upload, Streaming bool
 	Size              int64
@@ -43,7 +43,7 @@ func writeFrame(w io.Writer, b []byte, limit int) error {
 		return fmt.Errorf("TCP frame exceeds %d bytes", limit)
 	}
 	var h [8]byte
-	copy(h[:4], "RVT1")
+	copy(h[:4], wireVersion)
 	binary.BigEndian.PutUint32(h[4:], uint32(len(b)))
 	if err := writeAll(w, h[:]); err != nil {
 		return err
@@ -70,7 +70,7 @@ func readFrame(r io.Reader, limit int) ([]byte, error) {
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return nil, err
 	}
-	if string(h[:4]) != "RVT1" {
+	if string(h[:4]) != wireVersion {
 		return nil, fmt.Errorf("unsupported TCP protocol/version")
 	}
 	n := binary.BigEndian.Uint32(h[4:])

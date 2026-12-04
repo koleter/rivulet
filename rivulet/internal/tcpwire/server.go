@@ -163,16 +163,14 @@ func (s *Server) serve(conn net.Conn) {
 		if err := readJSON(conn, &req, s.o.MaxFrameBytes); err != nil {
 			return
 		}
-		if req.Size < 0 || req.Size > s.o.MaxStreamBytes || req.TimeoutNanos <= 0 || (req.Upload && !req.Streaming) || (!req.Upload && req.Size != 0) {
+		if req.Size < 0 || req.Size > s.o.MaxStreamBytes || (req.Upload && !req.Streaming) || (!req.Upload && req.Size != 0) {
 			return
 		}
 		timeout := s.o.RequestTimeout
 		if req.Streaming {
 			timeout = s.o.StreamTimeout
 		}
-		if budget := time.Duration(req.TimeoutNanos); budget < timeout {
-			timeout = budget
-		}
+		// Request lifetimes are controlled locally, independently of the caller.
 		deadline := time.Now().Add(timeout)
 		ctx, cancel := context.WithDeadline(s.ctx, deadline)
 		_ = conn.SetDeadline(deadline)

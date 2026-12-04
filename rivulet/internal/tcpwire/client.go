@@ -269,8 +269,7 @@ func (c *Client) exchange(ctx context.Context, base, group, method string, input
 			err = contextErr
 		}
 	}()
-	deadline, _ := s.ctx.Deadline()
-	req := Request{Group: group, Method: method, TimeoutNanos: time.Until(deadline).Nanoseconds(), Data: data, Upload: upload != nil, Streaming: streaming, Size: size}
+	req := Request{Group: group, Method: method, Data: data, Upload: upload != nil, Streaming: streaming, Size: size}
 	if err = writeJSON(s.conn, req, c.o.MaxFrameBytes); err != nil {
 		return nil, err
 	}

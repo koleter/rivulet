@@ -90,7 +90,9 @@ This change removes `replication/httptransport` and `topologyhttp`, breaking the
 
 ## TCP and encrypted communication
 
-TCP messages carry an `RVT1` version marker and length framing. RPC metadata and ordinary payloads remain JSON; checkpoints and recovery archives use 64 KiB raw chunks. Bounded persistent connection pools support concurrent calls, queue deadlines, context cancellation and explicit closure. Network failures and unknown outcomes never automatically replay writes; Execute tries another endpoint only after an explicit NotPrimary reply.
+TCP messages carry an `RVT2` version marker and length framing. RPC metadata and ordinary payloads remain JSON; checkpoints and recovery archives use 64 KiB raw chunks. Bounded persistent connection pools support concurrent calls, queue deadlines, context cancellation and explicit closure. Network failures and unknown outcomes never automatically replay writes; Execute tries another endpoint only after an explicit NotPrimary reply.
+
+Client and server request/stream timeouts are independent; the protocol does not transmit timeout budgets. Removing the budget field changes the wire version from `RVT1` to `RVT2`: upgrade both ends together, without mixing versions. Persistent state formats are unaffected.
 
 Use `tcp://` for local development. For production, use `tls://`, a cluster-specific CA and `TLSConfig` with `RequireAndVerifyClientCert` for mTLS. Certificate SANs must match endpoint hosts, with server/client certificate usages as appropriate. TLS requires version 1.2 or newer and certificate verification; a TLS configuration rejects plaintext endpoints. Trusting a CA admits its issued identities; applications can enforce more specific member authorization through `VerifyConnection`.
 

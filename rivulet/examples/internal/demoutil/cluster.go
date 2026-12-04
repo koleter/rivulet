@@ -64,7 +64,10 @@ func StartCluster(o ClusterOptions) (_ *Cluster, err error) {
 	for _, group := range o.Groups {
 		c.Clients[group] = map[string]*tcptransport.Client{}
 		for _, id := range c.IDs {
-			c.Clients[group][id] = tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{c.URLs[id]}, Group: group, TLSConfig: o.ClientTLS, Timeout: time.Second})
+			// Use the transport's ordinary timeout so a business call can receive
+			// the node's own shorter write-timeout result. Election RPCs already
+			// apply their own local RPCTimeout through the caller context.
+			c.Clients[group][id] = tcptransport.NewClient(tcptransport.ClientOptions{URLs: []string{c.URLs[id]}, Group: group, TLSConfig: o.ClientTLS})
 		}
 	}
 	for _, id := range c.IDs {
